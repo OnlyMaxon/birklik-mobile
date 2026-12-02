@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useState} from 'react'
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Modal,
   Pressable,
   RefreshControl,
@@ -77,13 +78,21 @@ function statusLabel(t: Translations, value: StatusFilter): string {
  *
  * Разделы те же, что на сайте, включая «Люди».
  *
- * ⚠️ Раньше «Люди» здесь намеренно НЕ было, и записанная причина была такая:
- * список из ста сорока учётных записей на телефоне бесполезен, а действий над
- * ними всё равно нет. Второе перестало быть правдой — появилась блокировка
- * (правило Apple 1.2 требует её от приложений с чужим контентом), и теперь
- * раздел нужен. Первое осталось правдой, поэтому список открывается ПОИСКОМ:
- * без запроса показываются только заблокированные, а это ровно те, к кому
- * модератор и возвращается.
+ * ⚠️ Раньше «Люди» здесь намеренно НЕ было: список учётных записей на телефоне
+ * считался бесполезным, а действий над ними не было вовсе. Второе перестало
+ * быть правдой с появлением блокировки (правило Apple 1.2 требует её от
+ * приложений с чужим контентом).
+ *
+ * ⚠️ Первое держалось дольше: до 2026-12-02 без поиска здесь показывались
+ * ТОЛЬКО заблокированные. Владелец прочитал это как поломку раздела — и был
+ * прав, список людей обязан быть списком. Теперь полный список по алфавиту,
+ * «только заблокированные» — фильтр, который он выбирает сам.
+ *
+ * ⚠️ Поэтому же «Люди» рисуются `FlatList`, а не общим `ScrollView`: учётных
+ * записей 268 и число растёт, а `ScrollView` держит в памяти ВСЕ строки сразу,
+ * то есть и 268 сетевых снимков. Два прокручиваемых списка один в другом
+ * ставить нельзя — виртуализация в них отключается, — поэтому раздел и
+ * возвращается отдельной ветвью.
  */
 export default function ModerationScreen() {
   const {t} = useLanguage()
@@ -117,6 +126,9 @@ export default function ModerationScreen() {
   const [blockReason, setBlockReason] = useState('')
   const [blocking, setBlocking] = useState(false)
   const [userQuery, setUserQuery] = useState('')
+  // Все или только заблокированные. Выбор владельца 2026-12-02: раздел обязан
+  // показывать всех, но возвращаться к заблокированным нужно часто.
+  const [peopleFilter, setPeopleFilter] = useState<'all' | 'blocked'>('all')
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -220,23 +232,40 @@ export default function ModerationScreen() {
       })
   }, [allListings, search, statusFilter, sortOrder])
 
+  /** Сколько человек заблокировано — число на вкладке и на фильтре. */
+  const blockedCount = useMemo(() => users.filter(person => person.blocked).length, [users])
+
   /**
    * Кого показать в разделе «Люди».
    *
-   * ⚠️ Без запроса — только заблокированные, и это не экономия, а смысл
-   * раздела: сто сорок учётных записей подряд на телефоне никому не нужны, а
-   * вернуться к заблокированному нужно часто. Остальных находим поиском.
+   * Порядок задаём сами: выборка отдаёт людей в своём порядке, то есть ни в
+   * каком, и список выглядел бы перемешанным. Безымянные уходят в конец —
+   * иначе начало списка занимают пустые строки.
+   *
+   * ⚠️ Поиск идёт ВНУТРИ выбранного фильтра: при «Заблокированных» он ищет
+   * среди заблокированных, а не отменяет фильтр молча.
    */
   const foundUsers = useMemo(() => {
     const query = userQuery.trim().toLowerCase()
-    if (!query) return users.filter(person => person.blocked)
+    const base = peopleFilter === 'blocked' ? users.filter(person => person.blocked) : users
 
-    return users.filter(person =>
-      [person.name, person.email, person.phone]
-        .filter(Boolean)
-        .some(value => String(value).toLowerCase().includes(query))
-    )
-  }, [users, userQuery])
+    const matched = query
+      ? base.filter(person =>
+          [person.name, person.email, person.phone]
+            .filter(Boolean)
+            .some(value => String(value).toLowerCase().includes(query))
+        )
+      : base
+
+    return [...matched].sort((a, b) => {
+      const left = (a.name ?? '').trim()
+      const right = (b.name ?? '').trim()
+      if (!left && !right) return (a.email ?? '').localeCompare(b.email ?? '')
+      if (!left) return 1
+      if (!right) return -1
+      return left.localeCompare(right)
+    })
+  }, [users, userQuery, peopleFilter])
 
   /**
    * Что написать вместо пустого раздела.
@@ -295,11 +324,289 @@ export default function ModerationScreen() {
     {key: 'reports', label: t.moderation.viewReports, count: reports.filter(r => r.status !== 'closed').length},
     // В счётчике — заблокированные, а не все: число «140» рядом с подписью
     // ничего модератору не говорит, а «2» говорит сразу.
-    {key: 'people', label: t.moderation.peopleTab, count: users.filter(u => u.blocked).length},
+    {key: 'people', label: t.moderation.peopleTab, count: blockedCount},
     // У выручки счётчика НЕТ намеренно: число рядом с подписью читалось бы как
     // сумма, а это было бы количество месяцев.
     {key: 'revenue', label: t.moderation.revenueTab, count: 0}
   ]
+
+  // Полоса разделов и потягивание-обновление нужны ОБЕИМ ветвям ниже: «Люди»
+  // рисуются `FlatList`, всё остальное — общим `ScrollView`.
+  const tabsRow = (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
+      {tabs.map(item => (
+        <Pressable
+          key={item.key}
+          onPress={() => setTab(item.key)}
+          style={[styles.tab, tab === item.key && styles.tabActive]}
+        >
+          <Text style={[styles.tabText, tab === item.key && styles.tabTextActive]}>
+            {item.label}
+            {item.count > 0 ? ` · ${item.count}` : ''}
+          </Text>
+        </Pressable>
+      ))}
+    </ScrollView>
+  )
+
+  const refresh = (
+    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
+  )
+
+  /** Фильтр и поиск над списком людей. */
+  const peopleControls = (
+    <>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filters}
+      >
+        {(['all', 'blocked'] as const).map(value => {
+          const active = peopleFilter === value
+          const count = value === 'blocked' ? blockedCount : users.length
+
+          return (
+            <Pressable
+              key={value}
+              onPress={() => setPeopleFilter(value)}
+              style={[styles.filter, active && styles.filterActive]}
+            >
+              <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                {value === 'blocked' ? t.moderation.filterBlocked : t.moderation.filterAll}
+                {count > 0 ? ` · ${count}` : ''}
+              </Text>
+            </Pressable>
+          )
+        })}
+      </ScrollView>
+
+      {/* ⚠️ Своя подпись, а не `t.search.placeholder`. Та — от поиска ЖИЛЬЯ:
+          «Введите местность, район или адрес». Над списком людей она читалась
+          как поломка раздела, и владелец так её и прочитал 2026-11-12. */}
+      <TextInput
+        style={styles.search}
+        placeholder={t.moderation.searchPeople}
+        placeholderTextColor={colors.gray400}
+        value={userQuery}
+        onChangeText={setUserQuery}
+        autoCorrect={false}
+        autoCapitalize="none"
+      />
+    </>
+  )
+
+  /**
+   * Что написать, когда людей не видно.
+   *
+   * Три случая и три разных ответа: отказ выборки чинят, «никто не найден»
+   * уточняют запросом, «никто не заблокирован» — хорошая новость. Раньше все
+   * три рисовались одной подписью, и раздел выглядел сломанным.
+   */
+  const peopleEmpty = failed.has('people')
+    ? t.moderation.loadFailed
+    : userQuery.trim()
+      ? t.messages.noResults
+      : peopleFilter === 'blocked'
+        ? t.moderation.peopleNoneBlocked
+        : t.messages.noResults
+
+  /** Один человек в списке. */
+  const personRow = (person: ModeratedUser) => (
+    <Pressable style={styles.person} onPress={() => setOpenUser(person)}>
+      <View style={styles.personAvatar}>
+        {person.avatar ? (
+          <Image source={{uri: person.avatar}} style={styles.personAvatarImage} />
+        ) : (
+          <Text style={styles.personInitial}>
+            {(person.name?.charAt(0) || '?').toUpperCase()}
+          </Text>
+        )}
+      </View>
+
+      <View style={styles.personText}>
+        <View style={styles.personNameRow}>
+          {/* ⚠️ `personName` даёт имени сжиматься. Без него длинное имя не
+              уступает места, и пометка «Заблокирован» справа выдавливается до
+              круглого красного огрызка — ни прочитать, ни понять. */}
+          <Text style={[styles.cardTitle, styles.personName]} numberOfLines={1}>
+            {person.name || '—'}
+          </Text>
+          {person.blocked ? (
+            <Text style={styles.blockedBadge}>{t.moderation.blockedBadge}</Text>
+          ) : null}
+        </View>
+        <Text style={styles.small} numberOfLines={1}>
+          {person.email || '—'}
+        </Text>
+      </View>
+    </Pressable>
+  )
+
+  /**
+   * Оба окна — и у списка людей, и у остальных разделов они одни и те же.
+   *
+   * ⚙️ Вынесены сюда, чтобы не держать две копии в двух ветвях `return`:
+   * расхождение между ними типы не поймали бы вовсе.
+   */
+  const sheets = (
+    <>
+      {/* Окно человека — то же, что на сайте: кто это, как с ним связаться,
+          когда зарегистрировался, и одна кнопка действия. */}
+      <Modal
+        visible={openUser !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setOpenUser(null)}
+      >
+        <Pressable style={styles.overlay} onPress={() => setOpenUser(null)}>
+          <Pressable style={styles.sheet} onPress={() => {}}>
+            {openUser ? (
+              <>
+                <View style={styles.sheetAvatar}>
+                  {openUser.avatar ? (
+                    <Image source={{uri: openUser.avatar}} style={styles.sheetAvatarImage} />
+                  ) : (
+                    <Text style={styles.sheetInitial}>
+                      {(openUser.name?.charAt(0) || '?').toUpperCase()}
+                    </Text>
+                  )}
+                </View>
+
+                <Text style={styles.sheetName}>{openUser.name || '—'}</Text>
+                <Text style={styles.meta}>{openUser.email || '—'}</Text>
+                {openUser.phone ? <Text style={styles.meta}>{openUser.phone}</Text> : null}
+                {openUser.createdAt ? (
+                  <Text style={styles.small}>{openUser.createdAt.slice(0, 10)}</Text>
+                ) : null}
+
+                {openUser.blocked && openUser.blockedReason ? (
+                  <View style={styles.reasonBox}>
+                    <Text style={styles.reasonLabel}>{t.moderation.blockReason}</Text>
+                    <Text style={styles.reasonText}>{openUser.blockedReason}</Text>
+                  </View>
+                ) : null}
+
+                {/* Кнопка одна и меняется по состоянию: показывать рядом обе
+                    значило бы предлагать бессмысленное в половине случаев. */}
+                <Pressable
+                  style={[styles.buttonWide, openUser.blocked ? styles.accept : styles.danger]}
+                  onPress={() => {
+                    setBlockReason('')
+                    setBlockTarget(openUser)
+                  }}
+                >
+                  <Text style={openUser.blocked ? styles.acceptText : styles.dangerText}>
+                    {openUser.blocked ? t.moderation.unblockUser : t.moderation.blockUser}
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Подтверждение с обязательной причиной. Отдельным окном поверх
+          предыдущего: человека надо выбрать, прочитать последствия и только
+          потом нажать. */}
+      <Modal
+        visible={blockTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !blocking && setBlockTarget(null)}
+      >
+        <Pressable style={styles.overlay} onPress={() => !blocking && setBlockTarget(null)}>
+          <Pressable style={styles.sheet} onPress={() => {}}>
+            {blockTarget ? (
+              <>
+                <Text style={styles.sheetName}>
+                  {blockTarget.blocked ? t.moderation.unblockTitle : t.moderation.blockTitle}
+                </Text>
+                <Text style={styles.meta}>
+                  {blockTarget.name || '—'} · {blockTarget.email || '—'}
+                </Text>
+
+                <Text style={styles.hint}>
+                  {blockTarget.blocked ? t.moderation.unblockHint : t.moderation.blockReasonHint}
+                </Text>
+
+                {!blockTarget.blocked ? (
+                  <TextInput
+                    style={styles.reasonInput}
+                    placeholder={t.moderation.blockReasonPlaceholder}
+                    placeholderTextColor={colors.gray400}
+                    value={blockReason}
+                    onChangeText={setBlockReason}
+                    multiline
+                    maxLength={500}
+                    editable={!blocking}
+                  />
+                ) : null}
+
+                <View style={styles.actions}>
+                  <Pressable
+                    style={[styles.button, styles.reject]}
+                    disabled={blocking}
+                    onPress={() => setBlockTarget(null)}
+                  >
+                    <Text style={styles.rejectText}>{t.buttons.cancel}</Text>
+                  </Pressable>
+
+                  <Pressable
+                    style={[
+                      styles.button,
+                      blockTarget.blocked ? styles.accept : styles.danger,
+                      // Причина обязательна: её увидит человек. Сервер
+                      // отказывает по той же причине — кнопка лишь не даёт
+                      // дойти до отказа.
+                      (blocking || (!blockTarget.blocked && !blockReason.trim())) && styles.buttonOff
+                    ]}
+                    disabled={blocking || (!blockTarget.blocked && !blockReason.trim())}
+                    onPress={() => void applyBlock()}
+                  >
+                    {blocking ? (
+                      <ActivityIndicator size="small" color={colors.white} />
+                    ) : (
+                      <Text style={blockTarget.blocked ? styles.acceptText : styles.dangerText}>
+                        {blockTarget.blocked
+                          ? t.moderation.confirmUnblock
+                          : t.moderation.confirmBlock}
+                      </Text>
+                    )}
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </>
+  )
+
+  if (tab === 'people') {
+    return (
+      <>
+        <Stack.Screen options={{title: t.dashboard.moderation}} />
+        <FlatList
+          style={styles.screen}
+          contentContainerStyle={styles.content}
+          refreshControl={refresh}
+          data={foundUsers}
+          keyExtractor={person => person.id}
+          // Нажатие по человеку не должно уходить на закрытие клавиатуры.
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <>
+              {tabsRow}
+              {peopleControls}
+            </>
+          }
+          ListEmptyComponent={<Text style={styles.empty}>{peopleEmpty}</Text>}
+          renderItem={({item}) => personRow(item)}
+        />
+        {sheets}
+      </>
+    )
+  }
 
   return (
     <>
@@ -307,24 +614,9 @@ export default function ModerationScreen() {
       <ScrollView
         style={styles.screen}
         contentContainerStyle={styles.content}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
-        }
+        refreshControl={refresh}
       >
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
-          {tabs.map(item => (
-            <Pressable
-              key={item.key}
-              onPress={() => setTab(item.key)}
-              style={[styles.tab, tab === item.key && styles.tabActive]}
-            >
-              <Text style={[styles.tabText, tab === item.key && styles.tabTextActive]}>
-                {item.label}
-                {item.count > 0 ? ` · ${item.count}` : ''}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
+        {tabsRow}
 
         {tab === 'pending' &&
           (pending.length === 0 ? (
@@ -516,7 +808,7 @@ export default function ModerationScreen() {
                 </Text>
 
                 <Pressable
-                  style={[styles.button, styles.danger]}
+                  style={[styles.buttonWide, styles.danger]}
                   disabled={busy === booking.id}
                   onPress={() =>
                     Alert.alert(t.buttons.delete, undefined, [
@@ -549,7 +841,7 @@ export default function ModerationScreen() {
                 </Text>
 
                 <Pressable
-                  style={[styles.button, styles.danger]}
+                  style={[styles.buttonWide, styles.danger]}
                   disabled={busy === comment.id}
                   onPress={() =>
                     void run(comment.id, () => deleteComment(comment.propertyId, comment.id))
@@ -575,7 +867,7 @@ export default function ModerationScreen() {
 
                 {report.status !== 'closed' ? (
                   <Pressable
-                    style={[styles.button, styles.accept]}
+                    style={[styles.buttonWide, styles.accept]}
                     disabled={busy === report.id}
                     onPress={() => void run(report.id, () => closeReport(report.id))}
                   >
@@ -590,201 +882,9 @@ export default function ModerationScreen() {
           <RevenueView months={revenue} failed={failed.has('revenue')} t={t} />
         )}
 
-        {tab === 'people' && (
-          <>
-            {/* ⚠️ Своя подпись, а не `t.search.placeholder`. Та — от поиска
-                ЖИЛЬЯ: «Введите местность, район или адрес». Над списком людей
-                она читалась как поломка раздела, и владелец так её и прочитал
-                2026-11-12. */}
-            <TextInput
-              style={styles.search}
-              placeholder={t.moderation.searchPeople}
-              placeholderTextColor={colors.gray400}
-              value={userQuery}
-              onChangeText={setUserQuery}
-              autoCorrect={false}
-              autoCapitalize="none"
-            />
-
-            {foundUsers.length === 0 ? (
-              // Пустота здесь — норма, а не сбой: без запроса показываются
-              // только заблокированные, и обычно их ноль. Прежняя подпись
-              // «Заблокирован: 0» об этом не говорила ничего, и раздел
-              // выглядел неработающим. Отказ выборки — третий, отдельный
-              // случай: его нельзя выдавать за «никого нет».
-              <Text style={styles.empty}>
-                {failed.has('people')
-                  ? t.moderation.loadFailed
-                  : userQuery.trim()
-                    ? t.messages.noResults
-                    : `${t.moderation.peopleNoneBlocked}. ${t.moderation.peopleHint}`}
-              </Text>
-            ) : (
-              foundUsers.map(person => (
-                <Pressable
-                  key={person.id}
-                  style={styles.person}
-                  onPress={() => setOpenUser(person)}
-                >
-                  <View style={styles.personAvatar}>
-                    {person.avatar ? (
-                      <Image source={{uri: person.avatar}} style={styles.personAvatarImage} />
-                    ) : (
-                      <Text style={styles.personInitial}>
-                        {(person.name?.charAt(0) || '?').toUpperCase()}
-                      </Text>
-                    )}
-                  </View>
-
-                  <View style={styles.personText}>
-                    <View style={styles.personNameRow}>
-                      <Text style={styles.cardTitle} numberOfLines={1}>
-                        {person.name || '—'}
-                      </Text>
-                      {person.blocked ? (
-                        <Text style={styles.blockedBadge}>{t.moderation.blockedBadge}</Text>
-                      ) : null}
-                    </View>
-                    <Text style={styles.small} numberOfLines={1}>
-                      {person.email || '—'}
-                    </Text>
-                  </View>
-                </Pressable>
-              ))
-            )}
-          </>
-        )}
       </ScrollView>
 
-      {/* Окно человека — то же, что на сайте: кто это, как с ним связаться,
-          когда зарегистрировался, и одна кнопка действия. */}
-      <Modal
-        visible={openUser !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setOpenUser(null)}
-      >
-        <Pressable style={styles.overlay} onPress={() => setOpenUser(null)}>
-          <Pressable style={styles.sheet} onPress={() => {}}>
-            {openUser ? (
-              <>
-                <View style={styles.sheetAvatar}>
-                  {openUser.avatar ? (
-                    <Image source={{uri: openUser.avatar}} style={styles.sheetAvatarImage} />
-                  ) : (
-                    <Text style={styles.sheetInitial}>
-                      {(openUser.name?.charAt(0) || '?').toUpperCase()}
-                    </Text>
-                  )}
-                </View>
-
-                <Text style={styles.sheetName}>{openUser.name || '—'}</Text>
-                <Text style={styles.meta}>{openUser.email || '—'}</Text>
-                {openUser.phone ? <Text style={styles.meta}>{openUser.phone}</Text> : null}
-                {openUser.createdAt ? (
-                  <Text style={styles.small}>{openUser.createdAt.slice(0, 10)}</Text>
-                ) : null}
-
-                {openUser.blocked && openUser.blockedReason ? (
-                  <View style={styles.reasonBox}>
-                    <Text style={styles.reasonLabel}>{t.moderation.blockReason}</Text>
-                    <Text style={styles.reasonText}>{openUser.blockedReason}</Text>
-                  </View>
-                ) : null}
-
-                {/* Кнопка одна и меняется по состоянию: показывать рядом обе
-                    значило бы предлагать бессмысленное в половине случаев. */}
-                <Pressable
-                  style={[styles.button, openUser.blocked ? styles.accept : styles.danger]}
-                  onPress={() => {
-                    setBlockReason('')
-                    setBlockTarget(openUser)
-                  }}
-                >
-                  <Text style={openUser.blocked ? styles.acceptText : styles.dangerText}>
-                    {openUser.blocked ? t.moderation.unblockUser : t.moderation.blockUser}
-                  </Text>
-                </Pressable>
-              </>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* Подтверждение с обязательной причиной. Отдельным окном поверх
-          предыдущего: человека надо выбрать, прочитать последствия и только
-          потом нажать. */}
-      <Modal
-        visible={blockTarget !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => !blocking && setBlockTarget(null)}
-      >
-        <Pressable style={styles.overlay} onPress={() => !blocking && setBlockTarget(null)}>
-          <Pressable style={styles.sheet} onPress={() => {}}>
-            {blockTarget ? (
-              <>
-                <Text style={styles.sheetName}>
-                  {blockTarget.blocked ? t.moderation.unblockTitle : t.moderation.blockTitle}
-                </Text>
-                <Text style={styles.meta}>
-                  {blockTarget.name || '—'} · {blockTarget.email || '—'}
-                </Text>
-
-                <Text style={styles.hint}>
-                  {blockTarget.blocked ? t.moderation.unblockHint : t.moderation.blockReasonHint}
-                </Text>
-
-                {!blockTarget.blocked ? (
-                  <TextInput
-                    style={styles.reasonInput}
-                    placeholder={t.moderation.blockReasonPlaceholder}
-                    placeholderTextColor={colors.gray400}
-                    value={blockReason}
-                    onChangeText={setBlockReason}
-                    multiline
-                    maxLength={500}
-                    editable={!blocking}
-                  />
-                ) : null}
-
-                <View style={styles.actions}>
-                  <Pressable
-                    style={[styles.button, styles.reject]}
-                    disabled={blocking}
-                    onPress={() => setBlockTarget(null)}
-                  >
-                    <Text style={styles.rejectText}>{t.buttons.cancel}</Text>
-                  </Pressable>
-
-                  <Pressable
-                    style={[
-                      styles.button,
-                      blockTarget.blocked ? styles.accept : styles.danger,
-                      // Причина обязательна: её увидит человек. Сервер
-                      // отказывает по той же причине — кнопка лишь не даёт
-                      // дойти до отказа.
-                      (blocking || (!blockTarget.blocked && !blockReason.trim())) && styles.buttonOff
-                    ]}
-                    disabled={blocking || (!blockTarget.blocked && !blockReason.trim())}
-                    onPress={() => void applyBlock()}
-                  >
-                    {blocking ? (
-                      <ActivityIndicator size="small" color={colors.white} />
-                    ) : (
-                      <Text style={blockTarget.blocked ? styles.acceptText : styles.dangerText}>
-                        {blockTarget.blocked
-                          ? t.moderation.confirmUnblock
-                          : t.moderation.confirmBlock}
-                      </Text>
-                    )}
-                  </Pressable>
-                </View>
-              </>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
+      {sheets}
     </>
   )
 }
@@ -855,6 +955,30 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     marginTop: spacing.xs
   },
+  /**
+   * Одиночная кнопка во весь ряд.
+   *
+   * ⚠️ Нарочно БЕЗ `flex: 1`. У `button` он есть, потому что там кнопки стоят
+   * по две-три в ряд (`actions`) и делят его поровну. Но в СТОЛБЦЕ — в карточке
+   * и в окне человека — `flex` управляет уже высотой, а не шириной: кнопка
+   * получает нулевую основу и остаётся высотой в одни отступы. В окне, где ещё
+   * и `alignItems: 'center'`, она вдобавок сжимается по ширине до своего текста
+   * — и выглядит красным огрызком, по которому вроде бы нажимаешь, а он не
+   * нажимается, потому что настоящая его площадь в несколько точек.
+   *
+   * Так владелец и нашёл это 2026-12-02: «не вижу кнопки Блок, просто какой-то
+   * красный кружочек, нажимаю — ничего».
+   */
+  buttonWide: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.base,
+    borderRadius: radius.sm,
+    marginTop: spacing.xs
+  },
   accept: {backgroundColor: colors.primary},
   acceptText: {color: colors.white, fontSize: fontSize.sm, fontWeight: '700'},
   reject: {backgroundColor: colors.gray100},
@@ -887,7 +1011,18 @@ const styles = StyleSheet.create({
   personInitial: {fontSize: fontSize.base, fontWeight: '700', color: colors.gray600},
   personText: {flex: 1, gap: 2},
   personNameRow: {flexDirection: 'row', alignItems: 'center', gap: spacing.xs},
+  /**
+   * Имени разрешено сжиматься, пометке — нет.
+   *
+   * ⚠️ По умолчанию в React Native дети НЕ сжимаются, и длинное имя забирало
+   * всю ширину ряда: пометка «Заблокирован» оставалась без места и, поскольку
+   * у неё `overflow: 'hidden'` и радиус 999, превращалась в круглый красный
+   * огрызок. `numberOfLines` тут не спасает — он обрезает ТЕКСТ, когда место
+   * уже отдано, а не делит место.
+   */
+  personName: {flexShrink: 1},
   blockedBadge: {
+    flexShrink: 0,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,

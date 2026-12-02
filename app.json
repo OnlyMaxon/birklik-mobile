@@ -11,7 +11,7 @@
       "bundleIdentifier": "az.birklik.app",
       "supportsTablet": false,
       "icon": "./assets/images/icon-ios.png",
-      "buildNumber": "6",
+      "buildNumber": "7",
       "entitlements": {
         "aps-environment": "production",
         "com.apple.developer.usernotifications.time-sensitive": true
