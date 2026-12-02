@@ -136,7 +136,16 @@
       "expo-dev-client",
       "expo-localization",
       "@maplibre/maplibre-react-native",
-      "expo-iap"
+      "expo-iap",
+      [
+        "./plugins/with-ios-notification-sounds",
+        {
+          "sounds": [
+            "./assets/sounds/booking.wav",
+            "./assets/sounds/moderation.wav"
+          ]
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

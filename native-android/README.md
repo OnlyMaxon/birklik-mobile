@@ -10,16 +10,23 @@
 ## 1. Звуки уведомлений
 
 ```
-sounds/booking.wav      → android/app/src/main/res/raw/booking.wav
-sounds/moderation.wav   → android/app/src/main/res/raw/moderation.wav
+assets/sounds/booking.wav      → android/app/src/main/res/raw/booking.wav
+assets/sounds/moderation.wav   → android/app/src/main/res/raw/moderation.wav
 ```
+
+⚠️ **Файлы лежат уже не здесь, а в `assets/sounds/`** — переехали 2026-12-02. Причина:
+теперь те же два файла едут и в iOS-сборку — их кладёт туда плагин
+`plugins/with-ios-notification-sounds.js`, ссылаясь на них из `app.json`. То есть это
+больше не след ручной правки `android/`, а общий ресурс двух платформ. Две копии
+держать нельзя: разойдутся — и на двух телефонах одно и то же дело зазвучит по-разному.
 
 Скопировать как есть. Имена значимы: по ним канал ищет звук
 (`android.resource://az.birklik.app/raw/booking`), а в `res/raw` допустимы только строчные буквы,
-цифры и подчёркивание.
+цифры и подчёркивание. Тем же именем сервер называет звук для iOS (`booking.wav`), так что
+это ограничение Android теперь главное для обоих.
 
-Звуки не нарисованы руками, а **посчитаны**: `sounds/make-sounds.py` воспроизводит их точно,
-байт в байт. Запуск — `python make-sounds.py` в этой папке, сторонних пакетов не нужно.
+Звуки не нарисованы руками, а **посчитаны**: `assets/sounds/make-sounds.py` воспроизводит их
+точно, байт в байт. Запуск — `python make-sounds.py` в той папке, сторонних пакетов не нужно.
 
 ⛔ **Менять звук нельзя просто так.** Настройки канала Android запоминает при первом создании и
 больше не перезаписывает: у всех, кто уже поставил приложение, останется прежний. Другой звук
