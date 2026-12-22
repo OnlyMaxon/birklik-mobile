@@ -27,7 +27,8 @@ const ICONS: Record<NotificationType, React.ComponentProps<typeof Ionicons>['nam
   cancellationApproved: 'checkmark-circle-outline',
   cancellationRejected: 'close-circle-outline',
   listingRejected: 'close-circle-outline',
-  invoiceSent: 'document-text-outline'
+  invoiceSent: 'document-text-outline',
+  newUser: 'person-add-outline'
 }
 
 /**
@@ -125,6 +126,14 @@ export default function NotificationsScreen() {
       // брони у него там нет, и он попал бы на пустой экран. Признак ставит
       // рассылка `onBookingCreated` в функциях.
       router.push(item.forModerator ? '/moderation?tab=bookings' : '/account/bookings')
+      return
+    }
+
+    // Новая регистрация — в «Люди» модераторки: объявления у неё нет вовсе,
+    // человек только завёл учётную запись. Уведомление приходит ТОЛЬКО
+    // модераторам, так что посторонних этот переход не касается.
+    if (item.type === 'newUser') {
+      router.push('/moderation?tab=people')
       return
     }
 
@@ -236,7 +245,18 @@ function NotificationCard({
   const details: string[] = []
 
   const who = item.bookerName ?? item.commenterName ?? item.raterName ?? item.relatedUserName
-  if (who) details.push(`${t.dashboard.bookingGuest}: ${who}`)
+  // ⚠️ У новой регистрации подпись «Гость» была бы враньём: человек ничего не
+  // бронировал, он только завёл учётную запись. Его имя идёт отдельной строкой
+  // ниже, вместе с почтой и телефоном.
+  if (who && item.type !== 'newUser') details.push(`${t.dashboard.bookingGuest}: ${who}`)
+
+  if (item.type === 'newUser') {
+    // Без подписей: почту от телефона не перепутать, а имя стоит первым. Три
+    // строки — ровно то, что модератору нужно, чтобы решить, звонить ли.
+    for (const line of [item.relatedUserName, item.relatedUserEmail, item.relatedUserPhone]) {
+      if (line) details.push(line)
+    }
+  }
 
   if (item.checkInDate && item.checkOutDate) {
     details.push(

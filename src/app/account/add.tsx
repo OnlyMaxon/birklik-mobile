@@ -4,6 +4,7 @@ import {Stack, router} from 'expo-router'
 import {Ionicons} from '@expo/vector-icons'
 
 import {useAuth} from '@/auth/auth-provider'
+import {useVerifiedGate} from '@/auth/use-verified-gate'
 import {ListingForm, type ListingFormValues} from '@/components/listing-form'
 import {PlanPicker} from '@/components/plan-picker'
 import {StatusDialog, type StatusVariant} from '@/components/status-dialog'
@@ -82,6 +83,11 @@ const STEP = {
 export default function AddListingScreen() {
   const {t} = useLanguage()
   const {user, profile} = useAuth()
+  // ⚠️ Подтверждение почты требуется и для ПОДАЧИ ОБЪЯВЛЕНИЯ — решение
+  // владельца 2026-12-22. Иначе выходило наоборот: забронировать жильё
+  // неподтверждённый не может, а выставить своё — пожалуйста. Уже стоящие на
+  // витрине объявления это не трогает, запрет только на новые.
+  const allowed = useVerifiedGate()
 
   const {stage, apply} = useWatermark()
   const [saving, setSaving] = useState(false)
@@ -444,6 +450,10 @@ export default function AddListingScreen() {
   // Под открытым окном итога полоса ни к чему: подача уже кончилась, и два
   // окна друг на друге читались бы как незаконченное действие.
   const showProgress = (progress !== null || verifying) && outcome === null
+
+  // Пока проверка не пропустила — пустой экран: уход случится следующим
+  // кадром, и форма успела бы мелькнуть перед тем, кому её видеть нельзя.
+  if (!allowed) return null
 
   return (
     <>

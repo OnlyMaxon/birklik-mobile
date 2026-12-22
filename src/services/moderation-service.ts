@@ -385,3 +385,51 @@ export async function setUserBlocked(
 
   return {listings: body.result.listings ?? 0}
 }
+
+/**
+ * Кто подтвердил почту: uid → признак, плюс отметка об отказе.
+ *
+ * ⚠️ Признака НЕТ в Firestore, и это решение, а не недосмотр: его знает сама
+ * Firebase Auth, у всех учётных записей до единой. Список учёток отдаёт только
+ * Identity Toolkit под сервис-аккаунтом — из приложения туда ходить нечем,
+ * поэтому обращаемся к серверу сайта. Тот же приём, что у комментариев и
+ * оценок (`interactions-service.ts`): клиенту недоступное делает сервер. Разбор
+ * решения — в шапке обработчика `/api/moderation/email-verified` на сайте.
+ *
+ * ⚠️ Отказ возвращается ОТМЕТКОЙ, а не пустой картой. Пометку экран ставит
+ * только неподтверждённым, то есть её отсутствие читается как «подтверждён», и
+ * молчаливый отказ показал бы подтверждёнными всех разом — враньё в самую
+ * удобную сторону. Тот же приём, что у `getRevenueMonths` на сайте.
+ */
+export interface EmailVerifiedLookup {
+  map: Record<string, boolean>
+  failed: boolean
+}
+
+const VERIFIED_LOOKUP = 'https://birklik.az/api/moderation/email-verified'
+
+export async function getEmailVerifiedMap(): Promise<EmailVerifiedLookup> {
+  const current = auth.currentUser
+  if (!current) return {map: {}, failed: true}
+
+  try {
+    // Токен без принудительного обновления: SDK держит его свежим сам, а
+    // `getIdToken(true)` — лишний обход к Firebase на каждое открытие раздела.
+    const token = await current.getIdToken()
+
+    const response = await fetch(VERIFIED_LOOKUP, {
+      headers: {Authorization: `Bearer ${token}`}
+    })
+    if (!response.ok) return {map: {}, failed: true}
+
+    const body = (await response.json()) as {
+      success?: boolean
+      verified?: Record<string, boolean>
+    }
+    if (!body.success || !body.verified) return {map: {}, failed: true}
+
+    return {map: body.verified, failed: false}
+  } catch {
+    return {map: {}, failed: true}
+  }
+}

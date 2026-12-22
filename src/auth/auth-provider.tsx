@@ -102,6 +102,27 @@ export function AuthProvider({children}: {children: ReactNode}) {
     if (!current) return false
     try {
       await current.reload()
+
+      // ⚠️ `reload()` обновляет ЗАПИСЬ учётки, но НЕ ТОКЕН. А заявка
+      // `email_verified` живёт именно в токене, и правила Firestore с
+      // 2026-12-22 читают её при создании брони и объявления. Без
+      // принудительного обновления человек видел бы на экране «почта
+      // подтверждена», а база отказывала бы ему ещё до часа — ровно до
+      // следующего продления токена. Снаружи это выглядит как поломка.
+      //
+      // На сайте в ту же яму уже падали: там после подтверждения заново
+      // выписывают сессионную куку свежим токеном, иначе кабинет отбрасывал
+      // обратно на экран подтверждения по кругу. Разбор — в
+      // `verify-email/components/email-verification-client.tsx`.
+      if (current.emailVerified) {
+        try {
+          await current.getIdToken(true)
+        } catch {
+          // Не вышло обновить токен — подтверждение всё равно состоялось, и
+          // врать про него нельзя. Заявка догонит при обычном продлении.
+        }
+      }
+
       setEmailVerified(current.emailVerified)
       return current.emailVerified
     } catch {

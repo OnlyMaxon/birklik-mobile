@@ -68,7 +68,7 @@ type Props = {
  */
 export function BookingCard({property}: Props) {
   const {language, t} = useLanguage()
-  const {user, profile} = useAuth()
+  const {user, profile, emailVerified} = useAuth()
 
   // Названия месяцев и дней недели берём из общего пакета, а не из встроенных
   // английских: календарь на сайте подписан на языке страницы.
@@ -198,6 +198,14 @@ export function BookingCard({property}: Props) {
   const submit = async () => {
     if (!user) {
       router.push('/login')
+      return
+    }
+    // ⚠️ Неподтверждённая почта: до 2026-12-22 бронь от такого человека
+    // проходила насквозь — ни приложение, ни правила Firestore её не
+    // спрашивали. Ведём на подтверждение, а не отказываем молча: отказ без
+    // причины человек прочитал бы как поломку.
+    if (!emailVerified) {
+      router.push('/verify-email')
       return
     }
     if (!checkIn || !checkOut || nights <= 0) {

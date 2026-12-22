@@ -35,6 +35,7 @@ import {
   getAllComments,
   getAllProperties,
   getAllUsers,
+  getEmailVerifiedMap,
   getPendingProperties,
   getReports,
   getRevenueMonths,
@@ -85,12 +86,12 @@ function statusLabel(t: Translations, value: StatusFilter): string {
  *
  * ⚠️ Первое держалось дольше: до 2026-12-02 без поиска здесь показывались
  * ТОЛЬКО заблокированные. Владелец прочитал это как поломку раздела — и был
- * прав, список людей обязан быть списком. Теперь полный список по алфавиту,
+ * прав, список людей обязан быть списком. Теперь полный список,
  * «только заблокированные» — фильтр, который он выбирает сам.
  *
  * ⚠️ Поэтому же «Люди» рисуются `FlatList`, а не общим `ScrollView`: учётных
- * записей 268 и число растёт, а `ScrollView` держит в памяти ВСЕ строки сразу,
- * то есть и 268 сетевых снимков. Два прокручиваемых списка один в другом
+ * записей под триста и число растёт, а `ScrollView` держит в памяти ВСЕ строки
+ * сразу, то есть и триста сетевых снимков. Два прокручиваемых списка один в другом
  * ставить нельзя — виртуализация в них отключается, — поэтому раздел и
  * возвращается отдельной ветвью.
  */
@@ -110,6 +111,17 @@ export default function ModerationScreen() {
   const [reports, setReports] = useState<CommentReport[]>([])
   const [users, setUsers] = useState<ModeratedUser[]>([])
   const [revenue, setRevenue] = useState<MonthlyRevenue[]>([])
+  /**
+   * Кто подтвердил почту. В Firestore этого признака нет — его знает сама
+   * Firebase Auth, и отдаёт её сервер сайта. Разбор в шапке
+   * `getEmailVerifiedMap`.
+   *
+   * ⚠️ Отказ держим отдельным состоянием: пометка стоит только у
+   * неподтверждённых, то есть её отсутствие читается как «подтверждён», и
+   * молчаливый отказ показал бы подтверждёнными всех разом.
+   */
+  const [emailVerified, setEmailVerified] = useState<Record<string, boolean>>({})
+  const [emailCheckFailed, setEmailCheckFailed] = useState(false)
   /**
    * Разделы, выборка которых ОТКАЗАЛА.
    *
@@ -142,14 +154,15 @@ export default function ModerationScreen() {
 
   const load = useCallback(async () => {
     // allSettled: отказ одной выборки не должен оставлять экран пустым целиком.
-    const [p, l, b, c, r, u, v] = await Promise.allSettled([
+    const [p, l, b, c, r, u, v, e] = await Promise.allSettled([
       getPendingProperties(),
       getAllProperties(),
       getAllBookings(),
       getAllComments(),
       getReports(),
       getAllUsers(),
-      getRevenueMonths()
+      getRevenueMonths(),
+      getEmailVerifiedMap()
     ])
     if (p.status === 'fulfilled') setPending(p.value)
     if (l.status === 'fulfilled') setAllListings(l.value)
@@ -158,6 +171,11 @@ export default function ModerationScreen() {
     if (r.status === 'fulfilled') setReports(r.value)
     if (u.status === 'fulfilled') setUsers(u.value)
     if (v.status === 'fulfilled') setRevenue(v.value)
+    // ⚠️ Отказ самого обещания здесь не ждём: `getEmailVerifiedMap` не бросает
+    // никогда и сам возвращает `failed`. Но если он всё же упадёт, считаем
+    // проверку несостоявшейся — врать «все подтверждены» нельзя.
+    setEmailVerified(e.status === 'fulfilled' ? e.value.map : {})
+    setEmailCheckFailed(e.status === 'fulfilled' ? e.value.failed : true)
 
     // ⚠️ Отказы ЗАПОМИНАЕМ и показываем. Проглоченный отказ рисуется как
     // пустой раздел, и отличить «читать не дали» от «ничего нет» нельзя
@@ -232,15 +250,39 @@ export default function ModerationScreen() {
       })
   }, [allListings, search, statusFilter, sortOrder])
 
+  /**
+   * Объявление по его номеру — для карточек броней.
+   *
+   * Берётся из уже загруженного `allListings`, а не отдельным запросом: раздел
+   * объявлений грузится всегда, вместе с остальными, и лишний обход к базе
+   * ради названия был бы платой ни за что.
+   */
+  const listingById = useMemo(
+    () => new Map(allListings.map(property => [property.id, property])),
+    [allListings]
+  )
+
   /** Сколько человек заблокировано — число на вкладке и на фильтре. */
   const blockedCount = useMemo(() => users.filter(person => person.blocked).length, [users])
 
   /**
    * Кого показать в разделе «Люди».
    *
-   * Порядок задаём сами: выборка отдаёт людей в своём порядке, то есть ни в
-   * каком, и список выглядел бы перемешанным. Безымянные уходят в конец —
-   * иначе начало списка занимают пустые строки.
+   * Порядок — СВЕЖИЕ СВЕРХУ, по дате регистрации. Решение владельца
+   * 2026-12-22: по алфавиту список открывался на людях, заведённых когда
+   * угодно, а нужен всегда один и тот же ответ — кто пришёл последним. Выбора
+   * порядка на экране нарочно нет: второй такой переключатель (он уже есть у
+   * объявлений) занял бы место ради вопроса, который задают раз в год.
+   *
+   * ⚠️ Безымянные при этом НЕ уходят в конец, как раньше: по дате им место
+   * среди ровесников. Имя у свежей записи может не успеть записаться —
+   * регистрация заводит учётку и профиль двумя шагами, — и вытеснять такого
+   * человека вниз значило бы прятать ровно то, за чем сюда заходят.
+   *
+   * ⚠️ Записи без `createdAt` уходят в конец: в боевой базе такие есть, и
+   * пустая строка в сравнении дат читается как «раньше всех». Сама выборка
+   * `getAllUsers` сортирует так же — здесь порядок повторён явно, чтобы
+   * фильтр и поиск его не разворачивали молча.
    *
    * ⚠️ Поиск идёт ВНУТРИ выбранного фильтра: при «Заблокированных» он ищет
    * среди заблокированных, а не отменяет фильтр молча.
@@ -258,12 +300,12 @@ export default function ModerationScreen() {
       : base
 
     return [...matched].sort((a, b) => {
-      const left = (a.name ?? '').trim()
-      const right = (b.name ?? '').trim()
-      if (!left && !right) return (a.email ?? '').localeCompare(b.email ?? '')
+      const left = a.createdAt || ''
+      const right = b.createdAt || ''
+      if (!left && !right) return 0
       if (!left) return 1
       if (!right) return -1
-      return left.localeCompare(right)
+      return right.localeCompare(left)
     })
   }, [users, userQuery, peopleFilter])
 
@@ -434,6 +476,18 @@ export default function ModerationScreen() {
           {person.blocked ? (
             <Text style={styles.blockedBadge}>{t.moderation.blockedBadge}</Text>
           ) : null}
+          {/* ⚠️ Пометка только у НЕподтверждённых, зелёной «подтверждён» нет:
+              из 296 учёток подтверждены 199, и пометка на каждой второй
+              строке перестала бы читаться как пометка.
+              ⚠️ Отсутствие человека в карте — тоже «не подтверждён»: учётной
+              записи у него нет вовсе (в базе остались профили от удалённых
+              аккаунтов), а вовсе не «всё в порядке».
+              ⚠️ При отказе проверки не рисуем НИЧЕГО, иначе показали бы
+              неподтверждёнными всех разом. Об отказе говорит подпись над
+              списком. */}
+          {!emailCheckFailed && emailVerified[person.id] !== true ? (
+            <Text style={styles.unverifiedBadge}>{t.moderation.emailUnverifiedBadge}</Text>
+          ) : null}
         </View>
         <Text style={styles.small} numberOfLines={1}>
           {person.email || '—'}
@@ -598,6 +652,9 @@ export default function ModerationScreen() {
             <>
               {tabsRow}
               {peopleControls}
+              {emailCheckFailed ? (
+                <Text style={styles.checkFailed}>{t.moderation.emailCheckFailed}</Text>
+              ) : null}
             </>
           }
           ListEmptyComponent={<Text style={styles.empty}>{peopleEmpty}</Text>}
@@ -795,17 +852,40 @@ export default function ModerationScreen() {
           (bookings.length === 0 ? (
             <Text style={styles.empty}>{emptyText('bookings', t.dashboard.bookingNoBookings)}</Text>
           ) : (
-            bookings.map(booking => (
+            bookings.map(booking => {
+              const property = listingById.get(booking.propertyId)
+              return (
               <View key={booking.id} style={styles.card}>
-                <Text style={styles.cardTitle}>
-                  {booking.checkInDate} → {booking.checkOutDate}
-                </Text>
-                <Text style={styles.meta}>
-                  {booking.userName} · {booking.userPhone} · {booking.status}
-                </Text>
-                <Text style={styles.meta}>
-                  {booking.nights} {t.booking.nights} · {booking.totalPrice} ₼
-                </Text>
+                {/* ⚠️ Нажатие ведёт на ОБЪЯВЛЕНИЕ, по которому подана заявка.
+                    Решение владельца 2026-12-22: модератор разбирает чужие
+                    брони, а по срокам и имени гостя понять, о каком доме речь,
+                    нельзя — номер объявления в карточке даже не показывался.
+                    Найти его приходилось поиском в соседнем разделе.
+
+                    Название берём из уже загруженных объявлений. Объявления
+                    может не быть вовсе — его удалили, а бронь осталась; тогда
+                    показываем номер, как в «Моих бронях» кабинета. Ссылка
+                    остаётся живой и в этом случае: экран объявления сам
+                    скажет «не найдено», и это честный ответ на вопрос «куда
+                    делся дом». */}
+                <Link href={`/property/${booking.propertyId}`} asChild>
+                  <Pressable>
+                    <Text style={styles.cardTitle}>
+                      {property
+                        ? property.title?.az || property.title?.en || property.id
+                        : `#${booking.propertyId}`}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {booking.checkInDate} → {booking.checkOutDate}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {booking.userName} · {booking.userPhone} · {booking.status}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {booking.nights} {t.booking.nights} · {booking.totalPrice} ₼
+                    </Text>
+                  </Pressable>
+                </Link>
 
                 <Pressable
                   style={[styles.buttonWide, styles.danger]}
@@ -825,7 +905,8 @@ export default function ModerationScreen() {
                   <Text style={styles.dangerText}>{t.buttons.delete}</Text>
                 </Pressable>
               </View>
-            ))
+              )
+            })
           ))}
 
         {tab === 'comments' &&
@@ -1021,6 +1102,31 @@ const styles = StyleSheet.create({
    * уже отдано, а не делит место.
    */
   personName: {flexShrink: 1},
+  // Янтарный, а не красный: это не нарушение, а незаконченная регистрация.
+  // Красным помечен только заблокированный, и спутать их на одной строке
+  // нельзя.
+  unverifiedBadge: {
+    flexShrink: 0,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: '#fef3c7',
+    color: '#92400e',
+    fontSize: fontSize.xs,
+    fontWeight: '700',
+    overflow: 'hidden'
+  },
+  // Проверка почты не доехала. Без тревожного цвета: это про нас, а не про
+  // людей в списке.
+  checkFailed: {
+    marginBottom: spacing.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.base,
+    backgroundColor: colors.gray100,
+    color: colors.neutral,
+    fontSize: fontSize.xs
+  },
   blockedBadge: {
     flexShrink: 0,
     paddingHorizontal: 8,

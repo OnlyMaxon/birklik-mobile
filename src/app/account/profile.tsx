@@ -1,6 +1,7 @@
 import {KeyboardAvoidingView, ScrollView, StyleSheet} from 'react-native'
 import {Stack} from 'expo-router'
 
+import {useVerifiedGate} from '@/auth/use-verified-gate'
 import {BlockedNotice} from '@/components/blocked-notice'
 import {AccountProfile} from '@/components/account/account-profile'
 import {useLanguage} from '@/i18n/language-provider'
@@ -8,6 +9,12 @@ import {colors, spacing} from '@/theme/theme'
 
 export default function ProfileScreen() {
   const {t} = useLanguage()
+  // ⚠️ Своя проверка, а не только у дверей кабинета: имя и телефон — ровно то,
+  // что неподтверждённый человек менял себе беспрепятственно. Разбор в шапке
+  // `useVerifiedGate`.
+  const allowed = useVerifiedGate()
+
+  if (!allowed) return null
 
   return (
     <>

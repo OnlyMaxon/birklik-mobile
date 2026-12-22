@@ -14,6 +14,7 @@ import {type Href, router} from 'expo-router'
 import {Ionicons} from '@expo/vector-icons'
 
 import {useAuth} from '@/auth/auth-provider'
+import {useVerifiedGate} from '@/auth/use-verified-gate'
 import {AccountLinks} from '@/components/account/account-links'
 import {useLanguage} from '@/i18n/language-provider'
 import {getOwnerBookings, getUserBookings} from '@/services/booking-service'
@@ -34,6 +35,9 @@ import {colors, fontSize, radius, spacing} from '@/theme/theme'
 export default function AccountScreen() {
   const {t} = useLanguage()
   const {user, profile, isModerator, signOut} = useAuth()
+  // ⚠️ Неподтверждённую почту здесь не спрашивали ВООБЩЕ: выйди и войди заново
+  // — и кабинет открывался. Разбор в шапке `useVerifiedGate`.
+  const allowed = useVerifiedGate()
 
   const [counts, setCounts] = useState({listings: 0, favorites: 0, bookings: 0})
   const [loading, setLoading] = useState(true)
@@ -60,13 +64,12 @@ export default function AccountScreen() {
 
   useEffect(() => {
     // Гость сюда попасть не должен: кабинет открывается только из шапки, а она
-    // показывает кнопку лишь вошедшим. Проверка на случай возврата после выхода.
-    if (!user) {
-      router.replace('/')
-      return
-    }
+    // показывает кнопку лишь вошедшим. Уводит его `useVerifiedGate` — он же
+    // стережёт и неподтверждённую почту. Здесь остаётся только не ходить в
+    // базу за чужими числами.
+    if (!allowed || !user) return
     load().finally(() => setLoading(false))
-  }, [user, load])
+  }, [allowed, user, load])
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true)
@@ -87,7 +90,9 @@ export default function AccountScreen() {
       {text: t.buttons.cancel, style: 'cancel'}
     ])
 
-  if (loading) {
+  // Пока проверка не пропустила — не рисуем ничего. Уход со страницы случится
+  // следующим кадром, и без этого кабинет успел бы мелькнуть.
+  if (!allowed || loading) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color={colors.primary} />
