@@ -1,10 +1,12 @@
 import {PixelRatio} from 'react-native'
 import {addDoc, collection, doc, updateDoc} from '@react-native-firebase/firestore'
-import {getDownloadURL, ref, putFile} from '@react-native-firebase/storage'
+import {deleteObject, getDownloadURL, ref, putFile} from '@react-native-firebase/storage'
 import * as ImageManipulator from 'expo-image-manipulator'
 
 import type {Amenity, LocationCategory, Property, PropertyType} from '@birklik/core/types'
-import {resolveCityQuery, TIER_PHOTO_LIMITS} from '@birklik/core/data'
+import {pricesFromDaily, resolveCityQuery, TIER_PHOTO_LIMITS} from '@birklik/core/data'
+import {storagePathFromImageSource} from '@birklik/core/utils/images'
+import {localizedText} from '@birklik/core/utils/localized'
 
 import {retryUpload} from '@/lib/upload-retry'
 import {auth, db, storage} from '@/lib/firebase'
@@ -190,7 +192,14 @@ export interface NewListing {
   amenities: Amenity[]
   coordinates: {lat: number; lng: number}
   images: string[]
-  owner: {name: string; phone: string; email: string}
+  /**
+   * ⚠️ Без почты. Она лежала в `owner.email` самого объявления, а `properties`
+   * читаются ВСЕМИ: почты всех арендодателей выгружались одним запросом без
+   * входа. Показывается она при этом нигде — и здесь, и на сайте на странице
+   * объявления видны только имя и телефон. Модератору её отдаёт профиль
+   * (`users/{uid}`), куда у него есть право. Пункт 21 аудита 2026-12-24.
+   */
+  owner: {name: string; phone: string}
   /**
    * Тариф, выбранный при подаче. По умолчанию бесплатный.
    *
@@ -291,6 +300,14 @@ export async function uploadImages(
   if (!userId) throw new Error('not-authenticated')
 
   const urls: string[] = []
+  /** Отправка, идущая прямо сейчас. Ровно одна — см. разбор в цикле. */
+  let pending: Promise<string> | null = null
+  /**
+   * Сколько отправок НАЧАТО. Считается отдельно от `urls.length`: та растёт
+   * только на завершённых, а имя файла и номер для донесения нужны в тот миг,
+   * когда отправка лишь начинается.
+   */
+  let started = 0
   // Лишние снимки отрезаются ниже, поэтому считаем по тому же срезу: иначе
   // полоса встала бы на 15 из 20 и не доехала никогда.
   const queue = images.slice(0, MAX_IMAGES)
@@ -332,7 +349,23 @@ export async function uploadImages(
                 }
               }
             ],
-            {compress: 1, format: ImageManipulator.SaveFormat.PNG}
+            // ⚠️ JPEG, а НЕ PNG — и это главная правка пункта 27 аудита
+            // 2026-12-24. Здесь готовится промежуточный кадр, который дальше
+            // всё равно перекодируется в WEBP с потерями, то есть хранить его
+            // без потерь незачем. А стоило это дорого: PNG сжимает фотографию
+            // deflate-ом по всей площади, и на телефоне с плотностью 2,625
+            // кадр выходил 2362×1772 — 4,2 мегапикселя лишней работы, плюс
+            // запись и чтение файла втрое большего размера.
+            //
+            // ⚠️ `compress: 1`, то есть наивысшее качество JPEG: меняем КОДЕК,
+            // а не качество. Пояснение «снимаем без потерь» относится к снимку
+            // ВИДА ниже, где важна резкость краёв знака; к фотографии на этом
+            // шаге — нет.
+            //
+            // ⚠️ Размер кадра не трогаем. Он обязан считаться в физических
+            // пикселях экрана — иначе вид снимет растянутую размазню, это уже
+            // было и разобрано выше.
+            {compress: 1, format: ImageManipulator.SaveFormat.JPEG}
           )
         : {uri: image.uri}
 
@@ -349,23 +382,88 @@ export async function uploadImages(
       format: ImageManipulator.SaveFormat.WEBP
     })
 
-    const name = `${Date.now()}_${urls.length}.webp`
+    const index = started++
+    const name = `${Date.now()}_${index}.webp`
     const reference = ref(storage, `properties/${userId}/${name}`)
+
+    // ⚠️ Отправка ПРЕДЫДУЩЕГО снимка дожидается здесь, а не сразу после её
+    // начала. Пока телефон уменьшал, помечал знаком и кодировал этот снимок —
+    // предыдущий всё это время уходил по сети. Раньше шаги шли строго подряд:
+    // отправили, дождались, только потом взялись за следующий, и время сети
+    // целиком прибавлялось ко времени обработки. Пункт 27 аудита 2026-12-24.
+    //
+    // ⚠️ В полёте ВСЕГДА не больше одной отправки, и это не осторожность ради
+    // осторожности: порядок снимков важен (первый идёт на карточку), а отказ
+    // должен обнаруживаться рядом с тем снимком, на котором случился, — иначе
+    // подача рушилась бы в конце, после всей работы.
+    if (pending) {
+      urls.push(await pending)
+      onProgress?.(urls.length, queue.length)
+    }
 
     // putFile, а не putString: файл лежит на устройстве, и читать его в память
     // целиком ради загрузки незачем. Повтор и срок на зависание — в `uploadOne`.
-    await uploadOne(reference, compressed.uri, (attempt, code) =>
-      onRetry?.(urls.length, attempt, code)
-    )
-
+    //
     // Полный адрес с токеном, а не путь через прокси: база общая с сайтом, а
     // Storage без токена отбивает App Check. На чтении адрес всё равно
     // переписывается — см. `withImageUrls`.
-    urls.push(await getDownloadURL(reference))
+    pending = uploadOne(reference, compressed.uri, (attempt, code) =>
+      onRetry?.(index, attempt, code)
+    ).then(() => getDownloadURL(reference))
+
+    // ⚠️ Отдельный «поглотитель» отказа. Отправка теперь живёт своей жизнью,
+    // пока мы готовим следующий снимок, и если цикл оборвётся раньше, чем мы
+    // до неё доберёмся — например, не удастся уменьшить картинку, — её отказ
+    // остался бы НЕОБРАБОТАННЫМ. В React Native это не роняет приложение, но
+    // сыплет в журнал предупреждением, за которым потом ищут несуществующую
+    // беду. Настоящую ошибку мы всё равно получим: `await pending` ниже ждёт
+    // ИСХОДНОЕ обещание, а не это.
+    void pending.catch(() => {})
+
+  }
+
+  // Последняя отправка — за пределами цикла: обрабатывать больше нечего, и
+  // дожидаться её теперь некому.
+  if (pending) {
+    urls.push(await pending)
     onProgress?.(urls.length, queue.length)
   }
 
   return urls
+}
+
+/**
+ * Убирает снимки, загруженные сорвавшейся подачей.
+ *
+ * ⚠️⚠️ Снимки грузятся ДО создания объявления, значит отказ записи оставляет их
+ * ничьими. Повтор грузит новый комплект — имя файла строится из `Date.now()`, —
+ * и при настойчивом человеке их набираются десятки. По донесениям 10.12 и
+ * 23.11 подача обрывалась на 10-м и 8-м снимке из 20: восемнадцать файлов уже
+ * лежат в хранилище и никому не принадлежат.
+ *
+ * Пока они там, они ОТКРЫТЫ НА ЧТЕНИЕ по прямой ссылке — правила хранилища
+ * разрешают читать `properties/**` всем. Недельная уборка подберёт их только
+ * через 30 дней. Аудит 2026-12-24, пункт 14.
+ *
+ * ⚠️ Никогда не бросает: это уборка, а не действие человека. Её отказ не должен
+ * подменить настоящую причину, по которой подача не удалась.
+ */
+export async function removeUploadedImages(urls: string[]): Promise<number> {
+  let removed = 0
+  for (const url of urls) {
+    const path = storagePathFromImageSource(url)
+    if (!path) {
+      console.warn('[Подача] адрес снимка не разобрался, файл остался:', url)
+      continue
+    }
+    try {
+      await deleteObject(ref(storage, path))
+      removed += 1
+    } catch (error) {
+      console.warn('[Подача] не удалось убрать снимок', path, error)
+    }
+  }
+  return removed
 }
 
 export async function createListing(listing: NewListing): Promise<string> {
@@ -379,27 +477,21 @@ export async function createListing(listing: NewListing): Promise<string> {
   // Заголовок и описание кладутся во все три языка одинаковыми — так же
   // поступает сайт. Отдельного перевода при подаче никто не пишет, а пустой
   // язык означал бы пустую карточку для части посетителей.
-  const localized = (value: string) => ({az: value, en: value, ru: value})
 
   const document: Omit<Property, 'id'> = {
-    title: localized(listing.title),
-    description: localized(listing.description),
-    address: localized(listing.address),
+    title: localizedText(listing.title),
+    description: localizedText(listing.description),
+    address: localizedText(listing.address),
     type: listing.type,
     city: listing.city,
     district: listing.district,
-    // ⚠️ Множители те же, что на сайте: неделя по цене ШЕСТИ ночей, месяц по
-    // цене двадцати четырёх. Это скидка за длительность, а не простое
-    // умножение — в приложении стояло 7 и 30, и те же сутки давали разную
-    // недельную цену в зависимости от того, откуда подали объявление.
-    // Сейчас эти два поля не читает никто, но расхождение в базе всплыло бы в
-    // тот день, когда их начнут показывать.
-    price: {
-      daily: listing.price,
-      weekly: listing.price * 6,
-      monthly: listing.price * 24,
-      currency: 'AZN'
-    },
+    // ⚠️ Множители БЕРУТСЯ ИЗ ЯДРА, а не умножаются здесь. Неделя по цене шести
+    // ночей, месяц по цене двадцати четырёх — это скидка за длительность, а не
+    // простое умножение, и в приложении когда-то стояло 7 и 30: те же сутки
+    // давали разную недельную цену в зависимости от того, откуда подали
+    // объявление. Задвоено это было в пяти местах — пункт 33 аудита
+    // 2026-12-24.
+    price: pricesFromDaily(listing.price),
     rooms: listing.rooms,
     area: listing.area,
     // Обе границы вместимости спрашиваются в форме, как на сайте. Раньше
@@ -473,22 +565,16 @@ export interface ListingEdit {
 }
 
 export async function updateListing(propertyId: string, edit: ListingEdit): Promise<void> {
-  const localized = (value: string) => ({az: value, en: value, ru: value})
 
   await updateDoc(doc(db, 'properties', propertyId), {
-    title: localized(edit.title),
-    description: localized(edit.description),
-    address: localized(edit.address),
+    title: localizedText(edit.title),
+    description: localizedText(edit.description),
+    address: localizedText(edit.address),
     type: edit.type,
     city: edit.city,
     district: edit.district,
-    price: {
-      daily: edit.price,
-      // Те же множители, что при создании и на сайте — см. createListing.
-      weekly: edit.price * 6,
-      monthly: edit.price * 24,
-      currency: 'AZN'
-    },
+    // Те же множители из ядра, что при создании и на сайте.
+    price: pricesFromDaily(edit.price),
     rooms: edit.rooms,
     area: edit.area,
     minGuests: edit.minGuests,
@@ -525,7 +611,6 @@ export async function updateListingAsModerator(
   propertyId: string,
   edit: ModeratorEdit
 ): Promise<void> {
-  const localized = (value: string) => ({az: value, en: value, ru: value})
 
   // ⚠️ Срок пишется в поле СВОЕГО тарифа, а поле чужого обязательно чистится.
   // У премиума и VIP они разные, и без очистки переключение VIP → премиум
@@ -546,19 +631,14 @@ export async function updateListingAsModerator(
         : {premiumExpiresAt: '', vipExpiresAt: ''}
 
   await updateDoc(doc(db, 'properties', propertyId), {
-    title: localized(edit.title),
-    description: localized(edit.description),
-    address: localized(edit.address),
+    title: localizedText(edit.title),
+    description: localizedText(edit.description),
+    address: localizedText(edit.address),
     type: edit.type,
     city: edit.city,
     district: edit.district,
-    price: {
-      daily: edit.price,
-      // Те же множители, что при создании и на сайте — см. createListing.
-      weekly: edit.price * 6,
-      monthly: edit.price * 24,
-      currency: 'AZN'
-    },
+    // Те же множители из ядра, что при создании и на сайте.
+    price: pricesFromDaily(edit.price),
     rooms: edit.rooms,
     area: edit.area,
     minGuests: edit.minGuests,

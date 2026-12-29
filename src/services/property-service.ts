@@ -187,29 +187,26 @@ export async function getProperty(id: string): Promise<Property | null> {
 
 
 /**
- * Удаление СВОЕГО объявления владельцем — вместе с фотографиями, бронями и
- * запросами на их отмену.
+ * Удаление СВОЕГО объявления владельцем — вместе с фотографиями и бронями.
  *
  * ⚠️ Не путать с `deleteProperty` в `moderation-service.ts`. Разные они не по
  * недосмотру: у владельца и модератора **разные права**, и один и тот же код
  * для обоих уже ломался на сайте.
  *
- * Главное отличие — поиск запросов отмены. Firestore проверяет правила по
- * УСЛОВИЯМ запроса, а не по найденным документам: ветка владельца смотрит в
- * `ownerId`, значит и запрос обязан быть ограничен по `ownerId`. Поиск по
- * одному `bookingId` модератору разрешён, а владельцу — НЕТ, запрос
- * отклоняется целиком. Закреплено тестом «ЗАПРЕЩЕНО владельцу искать по одному
- * bookingId» в `tests/rules/cancellation-requests.test.ts` веб-репозитория.
- *
- * Берём свои запросы ОДНОЙ выборкой по `ownerId` на всё объявление и
- * раскладываем по броням — и правилам годится, и обращений меньше.
+ * ⚠️ Прежде главным отличием был поиск запросов отмены: Firestore проверяет
+ * правила по УСЛОВИЯМ запроса, а не по найденным документам, и ветка владельца
+ * смотрела в `ownerId` — значит и запрос обязан был быть ограничен по нему,
+ * тогда как модератору хватало одного `bookingId`. Коллекция
+ * `cancellationRequests` упразднена (пункт 23 аудита 2026-12-24), и этого
+ * отличия больше нет; две функции всё равно остаются раздельными — права у
+ * владельца и модератора разные и на самих бронях.
  *
  * ⚠️ Порядок менять нельзя: снимки → брони → документ объявления. Правило
  * удаления брони читает документ объявления через `get()`, чтобы узнать
  * владельца; снеси мы объявление первым, `get()` вернёт пустоту, и владелец
  * потеряет право на собственные брони.
  */
-export async function deleteOwnProperty(propertyId: string, ownerId: string): Promise<void> {
+export async function deleteOwnProperty(propertyId: string): Promise<void> {
   try {
     const snapshot = await getDoc(doc(db, 'properties', propertyId))
     const images = (snapshot.data() as Property | undefined)?.images ?? []
@@ -250,14 +247,12 @@ export async function deleteOwnProperty(propertyId: string, ownerId: string): Pr
     const bookings = await getDocs(
       query(collection(db, 'bookings'), where('propertyId', '==', propertyId))
     )
-    const own = await getDocs(
-      query(collection(db, 'cancellationRequests'), where('ownerId', '==', ownerId))
-    )
 
+    // ⚠️ Здесь же читались запросы отмены из `cancellationRequests` — и читались
+    // ДО удаления самих броней. Коллекция упразднена (пункт 23 аудита
+    // 2026-12-24), и заодно ушла скверная расстановка: откажи тот запрос, его
+    // отказ проглатывался бы нижним catch, а брони оставались бы неудалёнными.
     for (const booking of bookings.docs) {
-      for (const request of own.docs) {
-        if (request.data().bookingId === booking.id) await deleteDoc(request.ref)
-      }
       await deleteDoc(booking.ref)
     }
   } catch {

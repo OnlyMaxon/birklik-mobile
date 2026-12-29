@@ -13,6 +13,7 @@ import {useLanguage} from '@/i18n/language-provider'
 import {STORE_NAME} from '@/services/billing-service'
 import {getOwnerProperties} from '@/services/property-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 type PaidTier = 'vip' | 'premium'
 
@@ -152,7 +153,7 @@ export default function PromoteListingScreen() {
   const premiumActive = property ? isTierActive(property, 'premium') : false
   const vipActive = property ? isTierActive(property, 'vip') : false
   const expires = property ? tierExpiresAt(property) : null
-  const title = property ? property.title?.[language] || property.title?.az || '' : ''
+  const title = property ? pickLocalized(property.title, language) : ''
 
   // Итог подхваченного подъёма. Отдельно от итога тарифа: показывать нечего из
   // тарифного — ни срока, ни перечня возможностей, — зато есть остаток пакета.

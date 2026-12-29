@@ -10,10 +10,10 @@ import {useAuth} from '@/auth/auth-provider'
 import {PrimaryButton} from '@/components/primary-button'
 import {useLanguage} from '@/i18n/language-provider'
 import {
-  BookingConflictError,
   createBooking,
-  getBlockingBookings,
-  overlaps
+  occupiedDates,
+  overlaps,
+  type OccupiedRange
 } from '@/services/booking-service'
 import {colors, fontSize, radius, spacing} from '@/theme/theme'
 
@@ -94,7 +94,7 @@ export function BookingCard({property}: Props) {
 
   const [checkIn, setCheckIn] = useState<string | null>(null)
   const [checkOut, setCheckOut] = useState<string | null>(null)
-  const [busy, setBusy] = useState<Booking[]>([])
+  const [busy, setBusy] = useState<OccupiedRange[]>([])
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
@@ -104,7 +104,7 @@ export function BookingCard({property}: Props) {
   // вошедшему — ровно ради такой проверки.
   const loadBusy = useCallback(async () => {
     try {
-      setBusy(await getBlockingBookings(property.id))
+      setBusy(await occupiedDates(property.id))
     } catch {
       // Не вышло — не беда: занятость всё равно проверяется при отправке.
       setBusy([])
@@ -195,6 +195,26 @@ export function BookingCard({property}: Props) {
     setCheckOut(day.dateString)
   }
 
+  /**
+   * Отказ сервера — человеческим языком.
+   *
+   * ⚠️ Каждая причина своим текстом, а не общее «не удалось». Человек должен
+   * понимать, что ПОПРАВИТЬ: сократить срок, выбрать другие даты или дождаться
+   * ответа владельца. Общее сообщение отправляет его в поддержку — этот урок
+   * проекту уже стоил двадцати попыток подряд на подаче объявления.
+   */
+  const bookingRefusalText = (reason: string): string => {
+    if (reason === 'booking-conflict') return t.property.bookingConflict
+    if (reason === 'too-many-nights') return t.property.bookingTooLong
+    if (reason === 'past-dates') return t.property.bookingPastDates
+    if (reason === 'not-on-display') return t.property.bookingNotAvailable
+    if (reason === 'too-many-pending') return t.property.bookingTooManyPending
+    // `email-not-verified` сюда не доходит: экран уводит такого человека на
+    // подтверждение ещё до отправки (см. `submit` ниже). Отдельного текста ему
+    // здесь не даём, чтобы не плодить сообщение, которое никто не увидит.
+    return t.property.bookingError
+  }
+
   const submit = async () => {
     if (!user) {
       router.push('/login')
@@ -220,24 +240,24 @@ export function BookingCard({property}: Props) {
     setSending(true)
     setError('')
     try {
-      await createBooking({
+      // ⚠️ Имя, почту и телефон гостя сервер берёт САМ — из токена входа и
+      // профиля. Прежде их присылал телефон вместе с ценой и числом ночей, и
+      // подменить можно было всё разом.
+      const refusal = await createBooking({
         property,
         checkInDate: checkIn,
-        checkOutDate: checkOut,
-        guest: {
-          uid: user.uid,
-          name: profile?.name ?? '',
-          email: user.email ?? '',
-          phone: profile?.phone ?? ''
-        }
+        checkOutDate: checkOut
       })
+      if (refusal) {
+        setError(bookingRefusalText(refusal))
+        // Столкнулись по датам — значит наш список занятого устарел.
+        if (refusal === 'booking-conflict') void loadBusy()
+        return
+      }
       setDone(true)
-    } catch (err) {
-      setError(
-        err instanceof BookingConflictError ? t.property.bookingConflict : t.property.bookingError
-      )
-      // Раз столкнулись — список занятого у нас устарел, перечитываем.
-      void loadBusy()
+    } catch {
+      // Сюда доходит только обрыв связи: отказы по существу приходят телом.
+      setError(t.property.bookingError)
     } finally {
       setSending(false)
     }

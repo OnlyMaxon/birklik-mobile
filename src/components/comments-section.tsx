@@ -67,9 +67,22 @@ export function CommentsSection({property}: Props) {
         setComments(current => [result.comment, ...current])
         setText('')
       } else {
-        // Отказ блокировкой объясняем словами: человек и так не понимает, почему
-        // кнопка не работает, а «ошибка» отправила бы его в поддержку.
-        setError(result.error === 'blocked' ? t.errors.blocked : t.messages.error)
+        // Отказ объясняем словами: человек и так не понимает, почему кнопка не
+        // работает, а «ошибка» отправила бы его в поддержку.
+        //
+        // ⚠️ Причин стало три, и тексты те же, что на сайте: обработчик
+        // `/api/property/comments` у обеих площадок ОДИН, значит и коды отказа
+        // одни. Разойдись они — одно и то же объяснялось бы по-разному.
+        // Пределы отзывов появились 27.12.2026, аудит пункт 5.
+        setError(
+          result.error === 'blocked'
+            ? t.errors.blocked
+            : result.error === 'comments-full'
+              ? t.errors.commentsFull
+              : result.error === 'comment-limit-user'
+                ? t.errors.commentLimitUser
+                : t.errors.commentFailed
+        )
       }
     } catch {
       setError(t.messages.error)

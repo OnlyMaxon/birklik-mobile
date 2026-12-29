@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useState} from 'react'
-import {Pressable, StyleSheet, Text, View} from 'react-native'
+import {AppState, Pressable, StyleSheet, Text, View} from 'react-native'
 import {router, useFocusEffect} from 'expo-router'
 // Набор иконок, а не react-native-svg: последний тянет нативный модуль и
 // потребовал бы пересборки. Этот подгружает шрифт через expo-font, который
@@ -36,11 +36,51 @@ export function NotificationsButton() {
     setCount(await getUnreadCount(user.uid))
   }, [user])
 
+  /**
+   * ⚠️ Опрос идёт ТОЛЬКО на переднем плане.
+   *
+   * Раньше таймер не смотрел на состояние приложения вовсе, и на Android опрос
+   * продолжался в свёрнутом виде: запросы к Firestore за значком, который никто
+   * не видит. Полагаться на то, что система заморозит таймер, нельзя — она
+   * делает это не всегда и не сразу, и в этом проекте на такую надежду уже
+   * наступали: загрузка снимков вставала посреди подачи именно потому, что
+   * страховочный таймер то срабатывал, то нет. Состояние надо СПРАШИВАТЬ.
+   * Разбор — в шапке `use-watermark`. Пункт 25 аудита 2026-12-24.
+   *
+   * Возврат на передний план пересчитывает сразу: иначе человек, вернувшийся
+   * после часа в другом приложении, полминуты смотрел бы на старое число.
+   */
   useEffect(() => {
     void refresh()
     if (!user) return
-    const timer = setInterval(() => void refresh(), REFRESH_MS)
-    return () => clearInterval(timer)
+
+    let timer: ReturnType<typeof setInterval> | undefined
+
+    const start = () => {
+      if (timer) return
+      timer = setInterval(() => void refresh(), REFRESH_MS)
+    }
+    const stop = () => {
+      if (!timer) return
+      clearInterval(timer)
+      timer = undefined
+    }
+
+    if (AppState.currentState === 'active') start()
+
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        void refresh()
+        start()
+      } else {
+        stop()
+      }
+    })
+
+    return () => {
+      stop()
+      subscription.remove()
+    }
   }, [user, refresh])
 
   useFocusEffect(

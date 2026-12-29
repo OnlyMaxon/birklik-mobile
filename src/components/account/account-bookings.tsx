@@ -9,6 +9,7 @@ import type {Booking, Property} from '@birklik/core/types'
 import {useLanguage} from '@/i18n/language-provider'
 import {cancelBooking, respondToBooking} from '@/services/booking-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 type Props = {
   /** Брони, которые оформил сам человек. */
@@ -189,7 +190,7 @@ function BookingRow({
           <View style={styles.propertyText}>
             <Text style={styles.propertyTitle} numberOfLines={2}>
               {property
-                ? property.title?.[language] || property.title?.az || ''
+                ? pickLocalized(property.title, language)
                 : `#${booking.propertyId}`}
             </Text>
             {property ? (

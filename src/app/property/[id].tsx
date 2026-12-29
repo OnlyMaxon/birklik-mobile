@@ -27,6 +27,7 @@ import {PropertyMap} from '@/components/property-map'
 import {useLanguage} from '@/i18n/language-provider'
 import {getProperty, getSimilarProperties} from '@/services/property-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 const {width} = Dimensions.get('window')
 
@@ -78,9 +79,12 @@ export default function PropertyScreen() {
     )
   }
 
-  const title = property.title?.[language] || property.title?.az || ''
-  const description = property.description?.[language] || property.description?.az || ''
-  const address = property.address?.[language] || property.address?.az || ''
+  // ⚠️ Правило «каким языком показать» — из ядра. Здесь цепочка была БЕЗ `en`:
+  // объявление с пустым `az` и заполненным `en` показывало пустой заголовок,
+  // тогда как сайт показывал английский. Пункт 34 аудита 2026-12-24.
+  const title = pickLocalized(property.title, language)
+  const description = pickLocalized(property.description, language)
+  const address = pickLocalized(property.address, language)
   const premium = isTierActive(property, 'premium')
   const vip = !premium && isTierActive(property, 'vip')
   const phone = property.owner?.phone

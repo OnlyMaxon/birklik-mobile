@@ -280,13 +280,39 @@ export function ListingForm({
   const submit = () => {
     setLocalError('')
 
-    if (!title.trim() || !description.trim()) return setLocalError(t.listing.required)
+    // ⚠️ Поле НАЗЫВАЕТСЯ. Раньше все эти проверки отдавали одно «Tələb olunur»
+    // на семь полей сразу: человек видел «Требуется» и не знал, что именно.
+    const missing = (label: string) =>
+      setLocalError(t.listing.requiredField.replace('{field}', label))
+
+    if (!title.trim()) return missing(t.form.title)
+    if (!description.trim()) return missing(t.form.description)
     if (!type) return setLocalError(t.listing.selectType)
     if (!city) return setLocalError(t.listing.selectCity)
-    if (!Number(price) || !Number(rooms) || !Number(area) || !Number(guests)) {
-      return setLocalError(t.listing.required)
+    if (!Number(price)) return setLocalError(t.listing.enterPrice)
+    if (!Number(rooms)) return setLocalError(t.listing.enterRooms)
+
+    // ⚠️⚠️ Вместимость и площадь спрашиваются ТОЛЬКО У НОВОГО объявления.
+    //
+    // На правке существующего их требовать НЕЛЬЗЯ, и это не послабление. Поля
+    // `minGuests` в объявлениях попросту НЕ БЫЛО — его завели позже, а прежде
+    // нижняя граница жёстко ставилась единицей. Форма подставляет
+    // `String(property.minGuests ?? '')`, то есть у старого объявления получает
+    // пустую строку, и сохранение отбивалось целиком: модератор не мог
+    // сохранить НИЧЕГО, даже не трогая это поле. Ровно это и случилось на
+    // сборке 1.0.18 — владелец менял тариф и получал «Tələb olunur».
+    //
+    // ⚠️ С площадью хуже: сайт пишет `area: Number(form.area) || 0`, то есть
+    // НОЛЬ для него законен. Объявление, сохранённое на сайте без площади, в
+    // приложении не правилось бы никогда.
+    //
+    // Недостающее дописывается при сохранении теми же запасными значениями, что
+    // ставит сайт: `minGuests || 1`, `maxGuests || 2`, `area || 0`.
+    if (!property) {
+      if (!Number(area)) return missing(`${t.property.area}, ${t.property.sqm}`)
+      if (!Number(guests)) return missing(t.form.maxGuests)
+      if (!Number(minGuests)) return missing(t.form.minGuests)
     }
-    if (!Number(minGuests)) return setLocalError(t.listing.required)
     if (total === 0) return setLocalError(t.listing.minPhotos)
 
     // ⚠️ Тариф можно понизить уже после того, как снимки набраны: выбрал
@@ -308,9 +334,12 @@ export function ListingForm({
       address: address.trim(),
       price: Number(price),
       rooms: Number(rooms),
-      area: Number(area),
-      minGuests: Number(minGuests),
-      maxGuests: Number(guests),
+      // Запасные значения — те же, что на сайте: у старого объявления этих
+      // полей может не быть вовсе, а записать сюда ноль вместимости значило бы
+      // сделать объявление небронируемым.
+      area: Number(area) || 0,
+      minGuests: Number(minGuests) || 1,
+      maxGuests: Number(guests) || 2,
       locationTags,
       locationCategory,
       amenities,

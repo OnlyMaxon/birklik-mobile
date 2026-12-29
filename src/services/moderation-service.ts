@@ -21,6 +21,7 @@ import {storagePathFromImageSource} from '@birklik/core/utils/images'
 
 import {auth, db, storage} from '@/lib/firebase'
 import {toFullImageUrl, withImageUrls} from '@/lib/images'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 /**
  * Модераторка.
@@ -40,13 +41,8 @@ import {toFullImageUrl, withImageUrls} from '@/lib/images'
  *
  * ⚠️ `withImageUrls` обязателен — см. разбор в `getAllProperties` ниже.
  */
-export async function getPendingProperties(): Promise<Property[]> {
-  const snapshot = await getDocs(
-    query(collection(db, 'properties'), where('status', '==', 'pending'))
-  )
-  return snapshot.docs
-    .map(d => withImageUrls({id: d.id, ...d.data()} as Property))
-    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+export function pendingFrom(properties: Property[]): Property[] {
+  return properties.filter(property => property.status === 'pending')
 }
 
 /**
@@ -198,25 +194,15 @@ export async function getAllBookings(): Promise<Booking[]> {
 /**
  * Удаление брони модератором.
  *
- * Вместе с ней уходят связанные запросы отмены — иначе они ссылаются в пустоту
- * и просто копятся в базе; на сайте так накопилось 52 документа.
+ * ⚠️ Раньше отсюда же подчищались связанные запросы отмены из коллекции
+ * `cancellationRequests`. Коллекция упразднена — состояние отмены и прежде жило
+ * в самой брони, а читателей у неё не было ни на одной площадке; на сайте так
+ * осело 52 висящих документа. Пункт 23 аудита 2026-12-24.
  *
- * ⚠️ Поиск запросов идёт по одному `bookingId` намеренно: правила проверяют
- * запрос по его УСЛОВИЯМ, а не по найденным документам, и ветка модератора
- * полей документа не касается. Гостю и владельцу такого мало — им нужно ещё
- * ограничение по себе.
+ * ⚠️ Правила оставляют чтение и удаление открытыми НАРОЧНО — ради сборок
+ * 1.0.15–1.0.17, которые сюда ещё ходят. Но этой сборке ходить уже некуда.
  */
 export async function deleteBookingAsModerator(bookingId: string): Promise<void> {
-  try {
-    const requests = await getDocs(
-      query(collection(db, 'cancellationRequests'), where('bookingId', '==', bookingId))
-    )
-    for (const request of requests.docs) await deleteDoc(request.ref)
-  } catch {
-    // Уборка не должна отменять главное действие: на сайте ровно на этом
-    // удаление брони падало целиком.
-  }
-
   await deleteDoc(doc(db, 'bookings', bookingId))
 }
 
@@ -233,17 +219,26 @@ export interface CommentWithProperty extends Comment {
  * запрос; появятся тысячи — переносить в отдельную коллекцию, а не наращивать
  * этот обход.
  */
-export async function getAllComments(): Promise<CommentWithProperty[]> {
-  const snapshot = await getDocs(collection(db, 'properties'))
-
+export function commentsFrom(properties: Property[]): CommentWithProperty[] {
   const result: CommentWithProperty[] = []
-  for (const document of snapshot.docs) {
-    const property = document.data() as Property
+  for (const property of properties) {
+    // ⚠️ Только объявления НА ВИТРИНЕ — как на сайте. Здесь отзывы собирались со
+    // ВСЕХ подряд, включая снятые, отклонённые и черновики: модератор на
+    // телефоне и на сайте видел разный набор, и расхождение было молчаливым.
+    // Решение владельца 29.12.2026 — свести к сайту. Довод сайта: отзывы
+    // разбирают там, где их видят люди, иначе очередь тонет в записях с
+    // невидимых объявлений.
+    if (property.status !== 'active') continue
+
     for (const comment of property.comments ?? []) {
       result.push({
         ...comment,
-        propertyId: document.id,
-        propertyTitle: property.title?.az || property.title?.en || document.id
+        propertyId: property.id,
+        // ⚠️ Язык сюда не передаётся: это служба, а не экран. Но цепочка
+        // отступления берётся общая (`az → en → ru`), а не пишется руками — так
+        // она не разойдётся с остальными одиннадцатью местами. Пункт 34 аудита
+        // 2026-12-24.
+        propertyTitle: pickLocalized(property.title, 'az') || property.id
       })
     }
   }

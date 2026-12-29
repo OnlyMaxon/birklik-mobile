@@ -12,6 +12,7 @@ import {CardLink} from '@/components/card-link'
 import {useLanguage} from '@/i18n/language-provider'
 import {deleteOwnProperty} from '@/services/property-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 type Props = {
   listings: Property[]
@@ -49,7 +50,7 @@ function OwnerListing({property, onDeleted}: {property: Property; onDeleted: () 
     if (!user) return
     setDeleting(true)
     try {
-      await deleteOwnProperty(property.id, user.uid)
+      await deleteOwnProperty(property.id)
       onDeleted()
     } catch {
       setDeleting(false)
@@ -99,7 +100,7 @@ function OwnerListing({property, onDeleted}: {property: Property; onDeleted: () 
     <CardLink href={`/property/${property.id}`} style={styles.card}>
       <View style={styles.cardHead}>
         <Text style={styles.cardTitle} numberOfLines={1}>
-          {property.title?.[language] || property.title?.az || ''}
+          {pickLocalized(property.title, language)}
         </Text>
         {(premium || vip) && (
           <View style={[styles.tier, premium ? styles.tierPremium : styles.tierVip]}>

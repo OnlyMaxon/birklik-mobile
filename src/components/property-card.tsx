@@ -8,6 +8,7 @@ import {CardLink} from '@/components/card-link'
 import {FavoriteButton} from '@/components/favorite-button'
 import {useLanguage} from '@/i18n/language-provider'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 type Props = {
   property: Property
@@ -87,7 +88,7 @@ export function PropertyCard({property, compact = false}: Props) {
           style={[styles.title, compact && styles.titleCompact]}
           numberOfLines={compact ? 1 : 2}
         >
-          {property.title?.[language] || property.title?.az || ''}
+          {pickLocalized(property.title, language)}
         </Text>
 
         <Text style={[styles.location, compact && styles.locationCompact]} numberOfLines={1}>

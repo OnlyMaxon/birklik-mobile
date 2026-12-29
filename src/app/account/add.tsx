@@ -21,7 +21,7 @@ import {
   type FailureCause,
   type SubmitStep
 } from '@/services/diagnostics-service'
-import {createListing, geocode, uploadImages} from '@/services/listing-service'
+import {createListing, geocode, removeUploadedImages, uploadImages} from '@/services/listing-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
 
 /** Что показать в окне итога. Собирается на месте события, а не в компоненте. */
@@ -82,7 +82,7 @@ const STEP = {
  */
 export default function AddListingScreen() {
   const {t} = useLanguage()
-  const {user, profile} = useAuth()
+  const {profile} = useAuth()
   // ⚠️ Подтверждение почты требуется и для ПОДАЧИ ОБЪЯВЛЕНИЯ — решение
   // владельца 2026-12-22. Иначе выходило наоборот: забронировать жильё
   // неподтверждённый не может, а выставить своё — пожалуйста. Уже стоящие на
@@ -268,6 +268,9 @@ export default function AddListingScreen() {
     setError('')
     setOutcome(null)
     setProgress({value: STEP.location, label: t.dialog.stepLocation})
+    // Что уже легло в хранилище. Нужно обработчику отказа ниже: подача могла
+    // сорваться ПОСЛЕ загрузки снимков, и тогда они остаются ничьими.
+    let uploaded: string[] = []
     try {
       // Точка, поставленная на карте, важнее найденной по адресу: человек
       // уточнил её руками. Не ставил — выясняет геокодер по адресу и городу,
@@ -279,7 +282,7 @@ export default function AddListingScreen() {
 
       if (attempt.current) attempt.current.step = 'photos'
 
-      const urls = await uploadImages(values.newImages, apply, (done, total) => {
+      uploaded = await uploadImages(values.newImages, apply, (done, total) => {
         if (attempt.current) {
           attempt.current.photosDone = done
           attempt.current.photosTotal = total
@@ -328,11 +331,10 @@ export default function AddListingScreen() {
         nearbyPlaces: values.nearbyPlaces,
         amenities: values.amenities,
         coordinates,
-        images: urls,
+        images: uploaded,
         owner: {
           name: profile?.name ?? '',
-          phone: profile?.phone ?? '',
-          email: user?.email ?? ''
+          phone: profile?.phone ?? ''
         },
         tier: chosen?.tier ?? 'standard'
       })
@@ -381,6 +383,19 @@ export default function AddListingScreen() {
       const run = attempt.current
       const code = run?.code ?? newReportCode()
       const {cause, errorName, errorCode, errorMessage} = describeFailure(failure)
+
+      // ⚠️ Прибираем за собой. Снимки уже в хранилище, а объявления нет —
+      // повтор загрузит новый комплект, и ничьи файлы будут копиться. Разбор в
+      // шапке `removeUploadedImages`. Аудит 2026-12-24, пункт 14.
+      //
+      // ⚠️ Уборка идёт ПОСЛЕ донесения об ошибке и не влияет на него: причина
+      // отказа — это то, ради чего донесение и существует, и подменять её
+      // беготнёй по хранилищу нельзя.
+      if (uploaded.length > 0) {
+        void removeUploadedImages(uploaded).then(removed => {
+          console.warn(`[Подача] ${code}: убрано снимков ${removed} из ${uploaded.length}`)
+        })
+      }
 
       void reportSubmit({
         outcome: 'error',

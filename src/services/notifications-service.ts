@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDocs,
   limit as limitTo,
   orderBy,
@@ -51,8 +52,13 @@ export async function getNotifications(userId: string): Promise<Notification[]> 
  */
 export async function getUnreadCount(userId: string): Promise<number> {
   try {
-    const snapshot = await getDocs(query(path(userId), where('read', '==', false)))
-    return snapshot.size
+    // ⚠️ Счёт НА СЕРВЕРЕ, а не выкачивание. Раньше каждый обход тянул все
+    // непрочитанные документы целиком, только чтобы узнать их число, — и обходы
+    // идут по таймеру, пока открыто приложение. Счёт стоит одно чтение на
+    // тысячу записей вместо чтения на документ. Пункт 25 аудита 2026-12-24;
+    // тот же пакет умеет это и на сайте.
+    const snapshot = await getCountFromServer(query(path(userId), where('read', '==', false)))
+    return snapshot.data().count
   } catch {
     return 0
   }

@@ -11,6 +11,7 @@ import {useLanguage} from '@/i18n/language-provider'
 import {getNotifications, markAllAsRead, markAsRead, remove} from '@/services/notifications-service'
 import {getOwnerProperties} from '@/services/property-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 /** Значок по виду уведомления — чтобы вид читался до текста. */
 const ICONS: Record<NotificationType, React.ComponentProps<typeof Ionicons>['name']> = {
@@ -27,6 +28,7 @@ const ICONS: Record<NotificationType, React.ComponentProps<typeof Ionicons>['nam
   cancellationApproved: 'checkmark-circle-outline',
   cancellationRejected: 'close-circle-outline',
   listingRejected: 'close-circle-outline',
+  listingPending: 'document-text-outline',
   invoiceSent: 'document-text-outline',
   newUser: 'person-add-outline'
 }
@@ -98,7 +100,7 @@ export default function NotificationsScreen() {
   const titleById = useMemo(() => {
     const map = new Map<string, string>()
     for (const property of own) {
-      map.set(property.id, property.title?.[language] || property.title?.az || '')
+      map.set(property.id, pickLocalized(property.title, language))
     }
     return map
   }, [own, language])
@@ -134,6 +136,19 @@ export default function NotificationsScreen() {
     // модераторам, так что посторонних этот переход не касается.
     if (item.type === 'newUser') {
       router.push('/moderation?tab=people')
+      return
+    }
+
+    // Объявление пришло на проверку — в очередь модерации, а НЕ на само
+    // объявление: страница объявления отдаёт «не найдено» всему, что снято с
+    // витрины, и ожидающему проверки тоже. Разбирают его в очереди, и только
+    // там есть «одобрить» и «отклонить».
+    //
+    // ⚠️ Идентификатор лежит в `listingId`, а не в `propertyId` — нарочно,
+    // чтобы сборки 1.0.15–1.0.17 на этом уведомлении НИЧЕГО не открывали
+    // вместо «не найдено». Разбор шапки — в `listing-pending.ts` функций.
+    if (item.type === 'listingPending') {
+      router.push('/moderation')
       return
     }
 

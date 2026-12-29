@@ -32,11 +32,11 @@ import {
   deleteComment,
   deleteProperty,
   getAllBookings,
-  getAllComments,
+  commentsFrom,
   getAllProperties,
   getAllUsers,
   getEmailVerifiedMap,
-  getPendingProperties,
+  pendingFrom,
   getReports,
   getRevenueMonths,
   setPropertyActive,
@@ -47,6 +47,7 @@ import {
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
 
 import {RevenueView} from './revenue-view'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 type Tab = 'pending' | 'listings' | 'bookings' | 'comments' | 'reports' | 'people' | 'revenue'
 
@@ -96,7 +97,11 @@ function statusLabel(t: Translations, value: StatusFilter): string {
  * возвращается отдельной ветвью.
  */
 export default function ModerationScreen() {
-  const {t} = useLanguage()
+  // ⚠️ `language` понадобился потому, что заголовок объявления здесь выбирался
+  // БЕЗ УЧЁТА ЯЗЫКА вовсе: `title?.az || title?.en || id`. Модератор видел
+  // азербайджанский даже с русским языком приложения. Пункт 34 аудита
+  // 2026-12-24.
+  const {t, language} = useLanguage()
   const {isModerator, loading: authLoading} = useAuth()
 
   // Раздел можно задать ссылкой — этим пользуется уведомление модератора о
@@ -154,20 +159,25 @@ export default function ModerationScreen() {
 
   const load = useCallback(async () => {
     // allSettled: отказ одной выборки не должен оставлять экран пустым целиком.
-    const [p, l, b, c, r, u, v, e] = await Promise.allSettled([
-      getPendingProperties(),
+    // ⚠️ `properties` читается РОВНО ОДИН РАЗ. Раньше к той же коллекции шло три
+    // запроса: ожидающие, все подряд и ещё раз ради массивов отзывов — и так на
+    // каждое открытие модераторки и каждое «потянуть для обновления». Ожидающие
+    // и отзывы выводятся из полного списка ниже. Пункт 26 аудита 2026-12-24.
+    const [l, b, r, u, v, e] = await Promise.allSettled([
       getAllProperties(),
       getAllBookings(),
-      getAllComments(),
       getReports(),
       getAllUsers(),
       getRevenueMonths(),
       getEmailVerifiedMap()
     ])
-    if (p.status === 'fulfilled') setPending(p.value)
-    if (l.status === 'fulfilled') setAllListings(l.value)
+    if (l.status === 'fulfilled') {
+      setAllListings(l.value)
+      // Ожидающие и отзывы — из того же списка, без своих запросов.
+      setPending(pendingFrom(l.value))
+      setComments(commentsFrom(l.value))
+    }
     if (b.status === 'fulfilled') setBookings(b.value)
-    if (c.status === 'fulfilled') setComments(c.value)
     if (r.status === 'fulfilled') setReports(r.value)
     if (u.status === 'fulfilled') setUsers(u.value)
     if (v.status === 'fulfilled') setRevenue(v.value)
@@ -187,10 +197,13 @@ export default function ModerationScreen() {
         console.warn(`[Модераторка] раздел «${tab}» не загрузился:`, result.reason)
       }
     }
-    mark('pending', p)
+    // ⚠️ Три раздела теперь живут одним чтением, поэтому и отказ у них ОДИН:
+    // не загрузились объявления — пусты и «Ожидают», и «Отзывы». Отмечаем все
+    // три, иначе пустой раздел выглядел бы как «ничего нет».
+    mark('pending', l)
     mark('listings', l)
+    mark('comments', l)
     mark('bookings', b)
-    mark('comments', c)
     mark('reports', r)
     mark('people', u)
     mark('revenue', v)
@@ -687,7 +700,7 @@ export default function ModerationScreen() {
                 <Link href={`/property/${property.id}`} asChild>
                   <Pressable>
                     <Text style={styles.cardTitle}>
-                      {property.title?.az || property.title?.en || property.id}
+                      {pickLocalized(property.title, language) || property.id}
                     </Text>
                   </Pressable>
                 </Link>
@@ -790,7 +803,7 @@ export default function ModerationScreen() {
 
                       <View style={styles.listingText}>
                         <Text style={styles.cardTitle} numberOfLines={2}>
-                          {property.title?.az || property.title?.en || property.id}
+                          {pickLocalized(property.title, language) || property.id}
                         </Text>
                         {/* Статус пишем как есть: в базе попадаются значения,
                             которых нет в типе, и подменять их «неизвестно» —
@@ -872,7 +885,7 @@ export default function ModerationScreen() {
                   <Pressable>
                     <Text style={styles.cardTitle}>
                       {property
-                        ? property.title?.az || property.title?.en || property.id
+                        ? pickLocalized(property.title, language) || property.id
                         : `#${booking.propertyId}`}
                     </Text>
                     <Text style={styles.meta}>

@@ -14,6 +14,7 @@ import {usePurchaseFlow} from '@/components/use-purchase-flow'
 import {useLanguage} from '@/i18n/language-provider'
 import {getBoostRemaining, getOwnerProperties} from '@/services/property-service'
 import {colors, fontSize, radius, shadow, spacing} from '@/theme/theme'
+import {pickLocalized} from '@birklik/core/utils/localized'
 
 /** Цвет подъёма — тот же, что в `BoostPicker` и у кнопки на сайте. */
 const BOOST_COLOR = '#1b7f5a'
@@ -123,7 +124,7 @@ export default function BoostListingScreen() {
     )
   }
 
-  const title = property ? property.title?.[language] || property.title?.az || '' : ''
+  const title = property ? pickLocalized(property.title, language) : ''
   const premiumActive = property ? isTierActive(property, 'premium') : false
   const vipActive = property ? isTierActive(property, 'vip') : false
   const boostActive = property ? isBoostActive(property) : false
