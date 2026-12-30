@@ -91,7 +91,10 @@ export default function EditListingScreen() {
       setProgress({value: 0.8, label: t.dialog.stepLocation})
       const coordinates =
         values.coordinates ??
-        (await geocode([values.address, values.city].filter(Boolean).join(', ')))
+        // ⚠️ ТОЛЬКО адрес — город приклеивать нельзя, геокодер цепляется за
+        // заведение с городом в названии («Qəbələ, Baku» → ресторан в Баку).
+        // Замеры и разбор — в `listing-form.tsx` у пропа `query`.
+        (await geocode(values.address))
 
       setProgress({value: 0.9, label: t.dialog.stepSaving})
       await updateListing(property.id, {

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Birklik.az",
     "slug": "birklik-mobile",
-    "version": "1.0.19",
+    "version": "1.0.20",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "birklik",
@@ -11,7 +11,7 @@
       "bundleIdentifier": "az.birklik.app",
       "supportsTablet": false,
       "icon": "./assets/images/icon-ios.png",
-      "buildNumber": "9",
+      "buildNumber": "10",
       "entitlements": {
         "aps-environment": "production",
         "com.apple.developer.usernotifications.time-sensitive": true
@@ -27,7 +27,7 @@
     },
     "android": {
       "package": "az.birklik.app",
-      "versionCode": 25,
+      "versionCode": 26,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#ffffff",

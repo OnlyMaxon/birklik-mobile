@@ -278,7 +278,10 @@ export default function AddListingScreen() {
       // витрины, ни в «похожие».
       const coordinates =
         values.coordinates ??
-        (await geocode([values.address, values.city].filter(Boolean).join(', ')))
+        // ⚠️ ТОЛЬКО адрес — город приклеивать нельзя, геокодер цепляется за
+        // заведение с городом в названии («Qəbələ, Baku» → ресторан в Баку).
+        // Замеры и разбор — в `listing-form.tsx` у пропа `query`.
+        (await geocode(values.address))
 
       if (attempt.current) attempt.current.step = 'photos'
 

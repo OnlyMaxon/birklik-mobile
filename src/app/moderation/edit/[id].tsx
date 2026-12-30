@@ -67,7 +67,10 @@ export default function ModeratorEditScreen() {
       // уточнил её руками. Ничего не ставил — работает как раньше, геокодером.
       const coordinates =
         values.coordinates ??
-        (await geocode([values.address, values.city].filter(Boolean).join(', ')))
+        // ⚠️ ТОЛЬКО адрес — город приклеивать нельзя, геокодер цепляется за
+        // заведение с городом в названии («Qəbələ, Baku» → ресторан в Баку).
+        // Замеры и разбор — в `listing-form.tsx` у пропа `query`.
+        (await geocode(values.address))
 
       await updateListingAsModerator(property.id, {
         title: values.title,

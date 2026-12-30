@@ -7,6 +7,7 @@ import type {Amenity, LocationCategory, Property, PropertyType} from '@birklik/c
 import {pricesFromDaily, resolveCityQuery, TIER_PHOTO_LIMITS} from '@birklik/core/data'
 import {storagePathFromImageSource} from '@birklik/core/utils/images'
 import {localizedText} from '@birklik/core/utils/localized'
+import {reverseAddressFrom, type ReverseGeocodeResponse} from '@birklik/core/utils/geocode'
 
 import {retryUpload} from '@/lib/upload-retry'
 import {auth, db, storage} from '@/lib/firebase'
@@ -158,14 +159,20 @@ export async function geocode(query: string): Promise<{lat: number; lng: number}
  */
 export async function reverseGeocode(lat: number, lng: number): Promise<string> {
   try {
+    // ⚠️ `addressdetails=1` обязателен: без него в ответе нет разбора по полям,
+    // и подставить короткое имя места неоткуда.
     const url =
-      'https://nominatim.openstreetmap.org/reverse?format=json&zoom=18&' +
+      'https://nominatim.openstreetmap.org/reverse?format=json&zoom=18&addressdetails=1&' +
       `lat=${lat}&lon=${lng}`
     const response = await fetch(url, {headers: NOMINATIM_HEADERS})
     if (!response.ok) return ''
 
-    const result = (await response.json()) as {display_name?: string}
-    return typeof result?.display_name === 'string' ? result.display_name : ''
+    // ⚠️ Разбор — ОБЩИЙ с сайтом (`reverseAddressFrom` в ядре). Здесь
+    // возвращался `display_name` ЦЕЛИКОМ, и в поле адреса уезжал блок вида
+    // «Baku Electronics, Almas İldırım küç., Mərdəkan, 1044, Azərbaycan», тогда
+    // как сайт подставлял «Mərdəkan». Там же проверка, что точка в
+    // Азербайджане, и очистка ответа — их тут не было вовсе.
+    return reverseAddressFrom((await response.json()) as ReverseGeocodeResponse)
   } catch {
     return ''
   }

@@ -64,6 +64,7 @@ const rewrites = [
   ["from '@birklik/core/data'", "from './stubs.ts'"],
   ["from '@birklik/core/utils/images'", "from './stubs.ts'"],
   ["from '@birklik/core/utils/localized'", "from './stubs.ts'"],
+  ["from '@birklik/core/utils/geocode'", "from './stubs.ts'"],
   ["from '@/lib/upload-retry'", "from './upload-retry.ts'"],
   ["import {auth, db, storage} from '@/lib/firebase'", "import {auth, db, storage} from './stubs.ts'"]
 ]

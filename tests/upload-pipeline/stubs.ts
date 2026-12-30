@@ -136,3 +136,8 @@ export const pricesFromDaily = (daily: number) => ({
 })
 export const storagePathFromImageSource = (source: string) => source
 export const localizedText = (value: string) => ({az: value, en: value, ru: value})
+
+/** Разбор ответа обратного геокодера. Своя проверка у него в ядре. */
+export type ReverseGeocodeResponse = {display_name?: unknown; address?: Record<string, unknown>}
+export const reverseAddressFrom = (data: ReverseGeocodeResponse | null | undefined) =>
+  typeof data?.display_name === 'string' ? data.display_name : ''
